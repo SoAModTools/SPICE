@@ -118,6 +118,8 @@
     <ClInclude Include="Model\GeometryModel.h" />
     <ClInclude Include="Model\BlenderIrModel.h" />
     <ClInclude Include="Model\MldFile.h" />
+    <ClInclude Include="Model\MldNativeAsset.h" />
+    <ClInclude Include="Internal\MldNativeAssetLayout.h" />
     <ClInclude Include="Model\MldDiagnostics.h" />
     <ClInclude Include="Model\MldGroundModel.h" />
     <ClInclude Include="Model\MldGroundEditing.h" />
@@ -151,6 +153,7 @@
     <ClCompile Include="MldDocumentValidator.cpp" />
     <ClCompile Include="MldDocumentWriter.cpp" />
     <ClCompile Include="Internal\MldSha256.cpp" />
+    <ClCompile Include="Internal\MldNativeAssetLayout.cpp" />
     <ClCompile Include="Analysis\MldGvrFormatInventory.cpp" />
     <ClCompile Include="Model\BlenderIrModel.cpp" />
     <ClCompile Include="Parsing\MldTextureArchiveParser.cpp" />

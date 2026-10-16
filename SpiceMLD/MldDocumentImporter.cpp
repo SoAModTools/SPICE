@@ -160,10 +160,12 @@ void preserveFragment(detail::MldImportState& state,
         const auto id = MldObjectId{ document.objects.size() + 1U };
         objectIds.emplace(address, id);
         MldObjectResource output{ .id = id };
-        const auto decoded = modeling::ModelDocumentCodec::decode(resource.rawBytes,
-            resource.modelReadOffset.has_value() ? static_cast<std::uint32_t>(*resource.modelReadOffset) : 0U);
-        if (decoded.ok()) output.payload = decoded.document;
-        else output.payload = MldOpaquePayload{ resource.rawBytes };
+        if (resource.nativeSource.owned) {
+            const auto decoded = modeling::ModelDocumentCodec::decode(resource.rawBytes,
+                resource.modelReadOffset.has_value() ? static_cast<std::uint32_t>(*resource.modelReadOffset) : 0U);
+            if (decoded.ok()) output.payload = decoded.document;
+            else output.payload = MldOpaquePayload{ resource.rawBytes };
+        } else output.payload = MldOpaquePayload{ resource.rawBytes };
         document.objects.push_back(std::move(output));
         ordered.emplace_back(resource.blockOffset, id);
         receipt.layout.push_back({ id, resource.blockOffset, resource.blockSize, address });
@@ -179,6 +181,7 @@ void preserveFragment(detail::MldImportState& state,
         else if (resource.structure.header.kind == modeling::File::NinjaMotionKind::Camera) kind = modeling::MotionKind::Camera;
         MldDecodedMotion decoded{ .kind = kind };
         for (const auto& variant : resource.variants) {
+            if (!resource.nativeSource.owned) break;
             modeling::MotionDecodeContext context{
                 .targetLayout = variant.targetLayout,
                 .eulerWidth = variant.shortRot ? modeling::Animation::EulerRecordWidth::Short16

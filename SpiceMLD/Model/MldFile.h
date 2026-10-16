@@ -4,6 +4,7 @@
 #include "IndexEntry.h"
 #include "MldGroundModel.h"
 #include "MldDiagnostics.h"
+#include "MldNativeAsset.h"
 #include "MldTextureArchiveModel.h"
 #include "../../SpiceModeling/Animation/MotionTargetLayout.h"
 #include "../../SpiceModeling/File/NinjaMotionBlock.h"
@@ -95,6 +96,7 @@ struct MldObjectResource {
     std::uint32_t sourceAddress = 0;
     std::uint32_t blockOffset = 0;
     std::size_t blockSize = 0;
+    MldNativeAssetSource nativeSource{};
     bool includesNjtlPrefix = false;
     std::optional<std::uint32_t> modelBlockOffset{};
     std::optional<std::size_t> modelReadOffset{};
@@ -122,6 +124,7 @@ struct MldMotionResource {
     std::uint32_t sourceAddress = 0;
     std::uint32_t blockOffset = 0;
     std::size_t blockSize = 0;
+    MldNativeAssetSource nativeSource{};
     std::vector<std::uint8_t> rawBytes{};
     spice::modeling::File::NinjaMotionBlock structure{};
     std::vector<MldMotionVariant> variants{};

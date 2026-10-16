@@ -10,6 +10,7 @@
 #include "../SpiceMLD/Parsing/Sa3dBlenderIrBuilder.h"
 #include "../SpiceMLD/Parsing/GobjParser.h"
 #include "../SpiceMLD/Parsing/GrndParser.h"
+#include "../SpiceMLD/Internal/MldNativeAssetLayout.h"
 #include "../SpiceGvm/SpiceGvm.h"
 #include "../SpicePvm/SpicePvm.h"
 #include "../Compression/Aklz.h"
@@ -575,6 +576,70 @@ std::vector<std::uint8_t> makeDreamcastTexturedMld(
 } // namespace
 
 namespace {
+
+std::vector<std::uint8_t> makeNativeOwnershipMld(
+    const Endian containerEndian, const Endian nativeEndian,
+    const bool wrapped = false, const bool withMotion = true) {
+    constexpr std::size_t entry = 0x20U;
+    constexpr std::uint32_t object = 0x180U;
+    const std::uint32_t model = wrapped ? 0x1C0U : object;
+    std::vector<std::uint8_t> bytes(0x330U, 0U);
+    writeU32(bytes, 0U, 1U, containerEndian);
+    writeU32(bytes, 4U, entry, containerEndian);
+    writeU32(bytes, 12U, object, containerEndian);
+    writeU32(bytes, 16U, 0x300U, containerEndian);
+    writeU32(bytes, entry, 7U, containerEndian);
+    writeU32(bytes, entry + 20U, 0x100U, containerEndian);
+    writeU32(bytes, entry + 28U, 0x110U, containerEndian);
+    for (const auto offset : { 0x5CU, 0x60U, 0x64U })
+        writeF32(bytes, entry + offset, 1.0F, containerEndian);
+    const std::uint32_t objects[]{ object, 0U, object };
+    writeList(bytes, 0x100U, objects, containerEndian);
+    const std::uint32_t motions[]{ 0x240U, 0U, 0x240U };
+    writeList(bytes, 0x110U, withMotion ? std::span<const std::uint32_t>{motions}
+        : std::span<const std::uint32_t>{}, containerEndian);
+    if (wrapped) {
+        writeU32(bytes, object, model - object, containerEndian);
+        writeU32(bytes, object + 4U, 0x90U, containerEndian);
+        writeU32(bytes, object + 8U, 16U, containerEndian);
+        writeTag(bytes, 0x190U, "NJTL");
+        writeU32(bytes, 0x194U, 24U, nativeEndian);
+        writeU32(bytes, 0x198U, 8U, nativeEndian);
+        writeU32(bytes, 0x19CU, 1U, nativeEndian);
+        writeU32(bytes, 0x1A0U, 20U, nativeEndian);
+        writeTag(bytes, 0x1ACU, "tex");
+        bytes[0x1AFU] = 0U;
+        writeTag(bytes, 0x1B0U, "POF0");
+        writeU32(bytes, 0x1B4U, 4U, nativeEndian);
+        bytes[0x1B8U] = 0x40U;
+        bytes[0x1B9U] = 0x42U;
+        bytes[0x1BCU] = 0xA5U; // Opaque attachment inside the declared wrapper.
+        bytes[0x208U] = 0x5AU;
+    }
+    writeTag(bytes, model, "NJCM");
+    writeU32(bytes, model + 4U, 0x34U, nativeEndian);
+    for (const auto offset : { 0x20U, 0x24U, 0x28U })
+        writeF32(bytes, model + 8U + offset, 1.0F, nativeEndian);
+    writeTag(bytes, model + 0x3CU, "POF0");
+    writeU32(bytes, model + 0x40U, 4U, nativeEndian);
+    if (withMotion) {
+        writeEmptyNjMotion(bytes, 0x240U, "NMDM");
+        writeU32(bytes, 0x244U, 16U, nativeEndian);
+        writeU32(bytes, 0x24CU, 23U, nativeEndian);
+        writeU32(bytes, 0x25CU, 4U, nativeEndian);
+    }
+    writeTag(bytes, 0x280U, "TAIL"); // Outside either asset, with independent document ownership.
+    writeU32(bytes, 0x300U, 1U, containerEndian);
+    writeTag(bytes, 0x304U, "tex");
+    bytes[0x307U] = 0U;
+    const auto texture = containerEndian == Endian::Big
+        ? encodeTexture(makeImage(8U, 8U), spice::gvm::model::TextureFormat::RGB5A3)
+        : encodePvrTexture(8U, 5U);
+    writeU32(bytes, 0x32CU, static_cast<std::uint32_t>(texture.size()), containerEndian);
+    bytes.insert(bytes.end(), texture.begin(), texture.end());
+    return bytes;
+}
+
 spice::mld::MldDocument makeTextureBindingDocument(const Endian endian) {
     using namespace spice::mld;
     auto geometry = makeWrappedObjectMldWithTriangleGeometry();
@@ -603,6 +668,209 @@ spice::mld::MldDocument makeTextureBindingDocument(const Endian endian) {
     document.layout = {entry.id, MldObjectId{1U}, MldTextureListId{1U}, MldTextureListId{2U}, MldTextureArchiveId{1U}};
     return document;
 }
+}
+
+TEST(MldNativeOwnership, BoundsModelAndMotionUnitsIndependentlyOfArchiveAndTrailingBytes) {
+    for (const auto containerEndian : { Endian::Big, Endian::Little }) {
+        for (const auto nativeEndian : { Endian::Big, Endian::Little }) {
+            const auto bytes = makeNativeOwnershipMld(containerEndian, nativeEndian);
+            const auto file = MldParser{}.parseBytes(bytes);
+            ASSERT_EQ(file.objectResources.size(), 1U);
+            ASSERT_EQ(file.motionResources.size(), 1U);
+            ASSERT_TRUE(file.textureArchive);
+            const auto& object = file.objectResources.at(0x180U);
+            const auto& motion = file.motionResources.at(0x240U);
+            ASSERT_TRUE(object.nativeSource.owned);
+            ASSERT_TRUE(motion.nativeSource.owned);
+            EXPECT_EQ(object.blockSize, 0x48U);
+            EXPECT_EQ(motion.blockSize, 36U);
+            EXPECT_EQ(object.nativeSource.backing.size, 0xC0U);
+            EXPECT_EQ(motion.nativeSource.backing.end(), 0x300U);
+            ASSERT_EQ(object.nativeSource.chunks.size(), 1U);
+            ASSERT_EQ(motion.nativeSource.chunks.size(), 1U);
+            const auto& chunk = object.nativeSource.chunks.front();
+            EXPECT_EQ(chunk.payload.offset, 0x188U);
+            EXPECT_EQ(chunk.payload.size, 0x34U);
+            EXPECT_EQ(chunk.endian, nativeEndian);
+            ASSERT_TRUE(chunk.pof0);
+            EXPECT_EQ(chunk.pof0->end(), 0x1C8U);
+            EXPECT_EQ(object.rawBytes, (std::vector<std::uint8_t>{ bytes.begin() + 0x180U, bytes.begin() + 0x1C8U }));
+            EXPECT_EQ(motion.rawBytes, (std::vector<std::uint8_t>{ bytes.begin() + 0x240U, bytes.begin() + 0x264U }));
+            EXPECT_TRUE(std::any_of(file.paddingAndUnknownRanges.begin(), file.paddingAndUnknownRanges.end(), [](const auto& range) {
+                return range.offset <= 0x280U && range.offset + range.size >= 0x284U;
+            }));
+            const auto unchanged = MldFileWriter{}.write(file);
+            ASSERT_TRUE(unchanged.ok());
+            EXPECT_EQ(unchanged.bytes, bytes);
+        }
+    }
+}
+
+TEST(MldNativeOwnership, StandaloneEncodingsExcludeArchiveAndDocumentOpaqueMembers) {
+    using namespace spice::mld;
+    for (const auto endian : { Endian::Big, Endian::Little }) {
+        const auto bytes = makeNativeOwnershipMld(endian, endian);
+        for (const auto compressed : { false, true }) {
+            if (compressed && endian == Endian::Little) continue;
+            const auto input = compressed ? spice::compression::aklz::compress(bytes).bytes : bytes;
+            const auto imported = MldDocumentImporter::importBytes(input);
+            ASSERT_TRUE(imported.ok());
+            ASSERT_EQ(imported.document->objects.size(), 1U);
+            ASSERT_EQ(imported.document->motions.size(), 1U);
+            const auto& object = std::get<std::shared_ptr<const spice::modeling::ModelDocument>>(
+                imported.document->objects.front().payload);
+            const auto& motion = std::get<MldDecodedMotion>(imported.document->motions.front().payload);
+            ASSERT_EQ(motion.variants.size(), 1U);
+            EXPECT_EQ(spice::modeling::ModelDocumentCodec::encode(*object).bytes,
+                (std::vector<std::uint8_t>{bytes.begin() + 0x180U, bytes.begin() + 0x1C8U}));
+            EXPECT_EQ(spice::modeling::MotionDocumentCodec::encode(*motion.variants.front().document).bytes,
+                (std::vector<std::uint8_t>{bytes.begin() + 0x240U, bytes.begin() + 0x264U}));
+            const auto slots = imported.document->entries.front().objectSlots;
+            ASSERT_EQ(slots.size(), 3U);
+            EXPECT_EQ(slots[0], slots[2]);
+            EXPECT_FALSE(slots[1]);
+            const auto written = MldDocumentWriter::write(*imported.document,
+                { endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast,
+                  compressed ? MldWrapper::Aklz : MldWrapper::Raw }, &imported.receipt);
+            ASSERT_TRUE(written.ok());
+            const auto check = MldParser{}.parseBytes(written.bytes);
+            EXPECT_EQ(check.motionResources.at(0x240U).rawBytes.size(), 36U);
+            EXPECT_EQ(check.textureArchive->entries.front().encodedData,
+                MldParser{}.parseBytes(input).textureArchive->entries.front().encodedData);
+            EXPECT_EQ(check.decodedBytes[0x280U], 'T');
+            EXPECT_EQ(check.decodedBytes[0x283U], 'L');
+        }
+    }
+}
+
+TEST(MldNativeOwnership, KeepsWrapperDependenciesAndOpaqueAttachmentsWithinTheirOwnAllocation) {
+    using namespace spice::mld;
+    for (const auto endian : { Endian::Big, Endian::Little }) {
+        const auto bytes = makeNativeOwnershipMld(endian, endian, true);
+        const auto file = MldParser{}.parseBytes(bytes);
+        const auto& resource = file.objectResources.at(0x180U);
+        ASSERT_TRUE(resource.nativeSource.wrapper);
+        ASSERT_TRUE(resource.nativeSource.declaredAllocation);
+        ASSERT_TRUE(resource.nativeSource.owned);
+        EXPECT_EQ(resource.blockSize, 0x90U);
+        ASSERT_EQ(resource.nativeSource.chunks.size(), 2U);
+        EXPECT_EQ(resource.nativeSource.chunks[0].role, model::MldNativeChunkRole::TextureList);
+        EXPECT_EQ(resource.nativeSource.chunks[0].payload.offset, 0x198U);
+        EXPECT_EQ(resource.nativeSource.chunks[1].payload.offset, 0x1C8U);
+        EXPECT_EQ(resource.nativeSource.textureListAddress, 0x190U);
+        ASSERT_EQ(resource.nativeSource.opaqueAttachments.size(), 2U);
+        EXPECT_EQ(resource.nativeSource.opaqueAttachments[0].offset, 0x1BCU);
+        EXPECT_EQ(resource.nativeSource.opaqueAttachments[1].offset, 0x208U);
+        EXPECT_EQ(resource.rawBytes.back(), bytes[0x20FU]);
+        const auto imported = MldDocumentImporter::importBytes(bytes);
+        ASSERT_TRUE(imported.ok());
+        const auto& object = std::get<std::shared_ptr<const spice::modeling::ModelDocument>>(
+            imported.document->objects.front().payload);
+        EXPECT_EQ(spice::modeling::ModelDocumentCodec::encode(*object).bytes.size(), 0x90U);
+        const auto written = MldDocumentWriter::write(*imported.document,
+            {endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw}, &imported.receipt);
+        ASSERT_TRUE(written.ok());
+        EXPECT_EQ(written.bytes, bytes);
+    }
+}
+
+TEST(MldNativeOwnership, RejectsLengthsCrossingIndependentResourcesWithoutClaimingTheArchive) {
+    for (const auto endian : { Endian::Big, Endian::Little }) {
+        auto bytes = makeNativeOwnershipMld(endian, endian);
+        writeU32(bytes, 0x244U, 0xFFFFFFF0U, endian);
+        const auto file = MldParser{}.parseBytes(bytes);
+        const auto& resource = file.motionResources.at(0x240U);
+        EXPECT_FALSE(resource.nativeSource.owned);
+        EXPECT_EQ(resource.nativeSource.backing.end(), 0x300U);
+        EXPECT_EQ(resource.rawBytes.size(), 0xC0U);
+        EXPECT_FALSE(resource.nativeSource.diagnostics.empty());
+        const auto imported = spice::mld::MldDocumentImporter::importBytes(bytes);
+        ASSERT_TRUE(imported.ok());
+        EXPECT_TRUE(std::holds_alternative<spice::mld::MldOpaquePayload>(imported.document->motions.front().payload));
+        const auto written = MldFileWriter{}.write(file);
+        ASSERT_TRUE(written.ok());
+        EXPECT_EQ(written.bytes, bytes);
+    }
+}
+
+TEST(MldNativeOwnership, RetainsExplicitTexturePrefixWithoutClaimingItsFollowingArchive) {
+    for (const auto endian : { Endian::Big, Endian::Little }) {
+        auto bytes = makeNativeOwnershipMld(endian, endian, false, false);
+        writeU32(bytes, 0x40U, 0x160U, endian);
+        writeTag(bytes, 0x160U, "NJTL");
+        writeU32(bytes, 0x164U, 16U, endian);
+        writeU32(bytes, 0x168U, 8U, endian);
+        writeTag(bytes, 0x178U, "POF0");
+        writeU32(bytes, 0x17CU, 0U, endian);
+        const auto file = MldParser{}.parseBytes(bytes);
+        ASSERT_EQ(file.objectResources.size(), 1U);
+        const auto& object = file.objectResources.at(0x180U);
+        EXPECT_TRUE(object.includesNjtlPrefix);
+        EXPECT_EQ(object.blockOffset, 0x160U);
+        EXPECT_EQ(object.blockSize, 0x68U);
+        ASSERT_TRUE(object.nativeSource.owned);
+        ASSERT_EQ(object.nativeSource.chunks.size(), 2U);
+        EXPECT_EQ(object.nativeSource.chunks[0].payload.offset, 0x168U);
+        EXPECT_EQ(object.nativeSource.chunks[1].payload.offset, 0x188U);
+        EXPECT_EQ(object.nativeSource.textureListAddress, 0x160U);
+        EXPECT_EQ(MldFileWriter{}.write(file).bytes, bytes);
+    }
+}
+
+TEST(MldNativeOwnership, CountedListsAlsoBoundMalformedOpaqueResources) {
+    auto bytes = makeNativeOwnershipMld(Endian::Big, Endian::Big);
+    writeU32(bytes, 0x30U, 0x280U, Endian::Big);
+    writeU32(bytes, 0x280U, 1U, Endian::Big);
+    writeU32(bytes, 0x284U, 0x12345678U, Endian::Big);
+    writeU32(bytes, 0x244U, 0xFFFFFFF0U, Endian::Big);
+    const auto file = MldParser{}.parseBytes(bytes);
+    const auto& motion = file.motionResources.at(0x240U);
+    EXPECT_FALSE(motion.nativeSource.owned);
+    EXPECT_EQ(motion.nativeSource.backing.end(), 0x280U);
+    EXPECT_EQ(motion.rawBytes.size(), 0x40U);
+    EXPECT_EQ(MldFileWriter{}.write(file).bytes, bytes);
+}
+
+TEST(MldNativeOwnership, AmbiguousLengthsDoNotEstablishAnArbitraryOwnedEnd) {
+    std::vector<std::uint8_t> bytes(0x10008U, 0U);
+    writeTag(bytes, 0U, "NMDM");
+    writeU32(bytes, 4U, 0x10000U, Endian::Big); // Also a plausible 256-byte LE payload.
+    const auto source = spice::mld::detail::describeNativeAsset(bytes, {0U, bytes.size()}, true,
+        std::nullopt, std::nullopt, false, Endian::Big);
+    EXPECT_FALSE(source.owned);
+    EXPECT_TRUE(source.chunks.empty());
+    EXPECT_FALSE(source.diagnostics.empty());
+}
+
+TEST(MldNativeOwnership, ReportsTruncatedRelocationsAndOutOfBoundsWrappers) {
+    using namespace spice::mld;
+    for (const auto tag : { "NMDM", "NSSM", "NCAM" }) {
+        std::vector<std::uint8_t> bytes(32U, 0U);
+        writeEmptyNjMotion(bytes, 0U, tag);
+        writeU32(bytes, 28U, 0xFFFFFFF0U, Endian::Little);
+        const auto source = detail::describeNativeAsset(bytes, {0U, bytes.size()}, true,
+            std::nullopt, std::nullopt, false, Endian::Little);
+        ASSERT_TRUE(source.owned);
+        EXPECT_EQ(source.owned->size, 24U);
+        ASSERT_EQ(source.chunks.size(), 1U);
+        EXPECT_FALSE(source.chunks.front().pof0);
+        EXPECT_FALSE(source.diagnostics.empty());
+    }
+    auto bytes = makeNativeOwnershipMld(Endian::Big, Endian::Big, true);
+    writeU32(bytes, 0x184U, 0xFFFFFFF0U, Endian::Big);
+    const auto file = MldParser{}.parseBytes(bytes);
+    const auto& object = file.objectResources.at(0x180U);
+    EXPECT_FALSE(object.nativeSource.owned);
+    EXPECT_FALSE(object.nativeSource.declaredAllocation);
+    EXPECT_FALSE(object.nativeSource.diagnostics.empty());
+    const auto imported = MldDocumentImporter::importBytes(bytes);
+    ASSERT_TRUE(imported.ok());
+    EXPECT_TRUE(std::holds_alternative<MldOpaquePayload>(imported.document->objects.front().payload));
+    EXPECT_EQ(MldFileWriter{}.write(file).bytes, bytes);
+    const auto outside = detail::describeNativeAsset(bytes,
+        {std::numeric_limits<std::size_t>::max() - 3U, 16U}, true,
+        std::nullopt, std::nullopt, false, Endian::Big);
+    EXPECT_FALSE(outside.owned);
 }
 
 TEST(MldTextureBindings, ImportsAndResolvesIndependentListsAcrossPlatformsAndCompression) {

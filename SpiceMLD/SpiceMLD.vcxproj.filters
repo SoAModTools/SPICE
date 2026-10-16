@@ -28,6 +28,10 @@
     <ClInclude Include="MldBlenderIrProjector.h" />
     <ClInclude Include="MldTextureResolver.h" />
     <ClInclude Include="MldDocument.h" />
+    <ClInclude Include="Model\MldNativeAsset.h">
+      <Filter>Model</Filter>
+    </ClInclude>
+    <ClInclude Include="Internal\MldNativeAssetLayout.h" />
     <ClInclude Include="MldDocumentImporter.h" />
     <ClInclude Include="MldMotionFrameProjector.h" />
     <ClInclude Include="MldMotionListProjection.h" />
@@ -128,6 +132,7 @@
     <ClCompile Include="MldTextureResolver.cpp" />
     <ClCompile Include="MldDocument.cpp" />
     <ClCompile Include="MldDocumentImporter.cpp" />
+    <ClCompile Include="Internal\MldNativeAssetLayout.cpp" />
     <ClCompile Include="MldMotionFrameProjector.cpp" />
     <ClCompile Include="MldMotionListProjection.cpp" />
     <ClCompile Include="MldDocumentValidator.cpp" />

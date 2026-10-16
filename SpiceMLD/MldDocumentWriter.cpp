@@ -148,6 +148,38 @@ struct EncodedObject {
     std::optional<std::uint32_t> textureOffset{};
 };
 
+[[nodiscard]] bool matchesNativeTextureList(const std::vector<std::uint8_t>& bytes,
+    const std::size_t offset, const MldTextureList& list) {
+    if (offset > bytes.size() || bytes.size() - offset < 16U) return false;
+    const std::string tag(reinterpret_cast<const char*>(bytes.data() + offset), 4U);
+    if (tag != "NJTL" && tag != "GJTL") return false;
+    for (const auto endian : { spice::root::Endian::Little, spice::root::Endian::Big }) {
+        const spice::root::EndianReader reader(bytes, endian);
+        const auto size = reader.read_u32(offset + 4U);
+        if (size < 8U || size > bytes.size() - offset - 8U) continue;
+        const auto base = offset + 8U;
+        const auto count = reader.read_u32(base + 4U);
+        const auto relativeRecords = reader.read_u32(base);
+        if (count != list.names.size() || relativeRecords > size || count > (size - relativeRecords) / 12U)
+            continue;
+        bool matches = true;
+        for (std::size_t slot = 0; slot < count && matches; ++slot) {
+            const auto record = base + relativeRecords + slot * 12U;
+            const auto name = reader.read_u32(record);
+            const auto words = slot < list.nativeRecordWords.size()
+                ? list.nativeRecordWords[slot] : std::array<std::uint32_t, 2U>{};
+            if (name >= size || reader.read_u32(record + 4U) != words[0]
+                || reader.read_u32(record + 8U) != words[1]) { matches = false; break; }
+            const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(base + name);
+            const auto end = bytes.begin() + static_cast<std::ptrdiff_t>(base + size);
+            const auto terminator = std::find(begin, end, 0U);
+            matches = terminator != end && std::string(begin, terminator) == list.names[slot];
+        }
+        if (matches) return true;
+    }
+    return false;
+}
+
 // Ninja model payloads retain their own encoding. Only the MLD wrapper and
 // texture-list numbers are encoded in the destination container's endianness.
 [[nodiscard]] std::optional<EncodedObject> encodeObject(const MldObjectResource& object,
@@ -167,6 +199,7 @@ struct EncodedObject {
     std::size_t modelOffset = 0U;
     std::size_t end = source.size();
     std::uint32_t wrapperFlags = 0U;
+    std::optional<spice::root::Endian> wrapperEndian{};
     bool recognized = modelTag(0U);
     if (!recognized && source.size() >= 16U) {
         for (const auto order : {endian, endian == spice::root::Endian::Big
@@ -178,6 +211,7 @@ struct EncodedObject {
             const auto size = reader.read_u32(4U);
             if (size >= offset + 8U && size <= source.size()) end = size;
             wrapperFlags = reader.read_u32(12U);
+            wrapperEndian = order;
             recognized = true;
             break;
         }
@@ -198,6 +232,19 @@ struct EncodedObject {
     if (!recognized) {
         if (object.textureList) return std::nullopt;
         return EncodedObject{ std::move(source) };
+    }
+    // A bounded native wrapper owns its uninterpreted prefix/gaps/tail too.
+    // Retain them when the requested binding already matches the encoded list;
+    // rebuilding an unchanged wrapper would otherwise discard those bytes.
+    if (wrapperEndian == endian && end == source.size()
+        && spice::root::EndianReader(source, endian).read_u32(4U) == source.size()) {
+        const auto listOffset = spice::root::EndianReader(source, endian).read_u32(8U);
+        const auto* list = object.textureList ? findById(document.textureLists, *object.textureList) : nullptr;
+        if ((!object.textureList && listOffset == 0U)
+            || (list != nullptr && listOffset >= 16U && matchesNativeTextureList(source, listOffset, *list))) {
+            return EncodedObject{ std::move(source), listOffset == 0U ? std::nullopt
+                : std::optional<std::uint32_t>{listOffset} };
+        }
     }
     EncodedObject result{ std::vector<std::uint8_t>(16U, 0U) };
     if (object.textureList) {

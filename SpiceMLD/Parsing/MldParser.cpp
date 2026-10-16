@@ -8,6 +8,7 @@
 #include "GobjParser.h"
 #include "GrndParser.h"
 #include "MldTextureArchiveParser.h"
+#include "../Internal/MldNativeAssetLayout.h"
 
 #include "../../SpiceRoot/Binary/EndianReader.h"
 #include "../../SpiceModeling/File/AnimationFile.h"
@@ -201,7 +202,8 @@ void resolveObjectNjLayout(
     std::span<const std::uint8_t> payload,
     const std::unordered_set<std::uint32_t>& objectAddresses,
     const std::unordered_set<std::uint32_t>& motionAddresses,
-    const std::unordered_set<std::uint32_t>& textureAddresses, const Endian endian) {
+    const std::unordered_set<std::uint32_t>& textureAddresses, const Endian endian,
+    const std::set<std::size_t>& independentBoundaries) {
     struct CandidateAddress {
         enum class Kind {
             TextureList,
@@ -300,7 +302,10 @@ void resolveObjectNjLayout(
             const bool currentIsNjtl = isNjTextureListTag(currentTag);
             const bool nextIsNjcm = isNjModelTag(nextTag);
             const bool nextIsObject = candidates[i + 1].kind == CandidateAddress::Kind::Object;
-            if (currentIsNjtl && nextIsNjcm && nextIsObject) {
+            const auto independent = independentBoundaries.upper_bound(begin);
+            const bool sharesView = independent == independentBoundaries.end()
+                || *independent > candidates[i + 1].offset;
+            if (currentIsNjtl && nextIsNjcm && nextIsObject && sharesView) {
                 const auto objectEnd = (i + 2 < candidates.size())
                     ? static_cast<std::size_t>(candidates[i + 2].offset)
                     : payload.size();
@@ -317,6 +322,12 @@ void resolveObjectNjLayout(
             continue;
         }
 
+        // Address-list candidates alone do not bound a last resource: an
+        // archive, ground block, index, or counted list may follow it.
+        const auto boundary = independentBoundaries.upper_bound(begin);
+        if (boundary != independentBoundaries.end()) effectiveEnd = std::min(effectiveEnd, *boundary);
+        if (effectiveEnd <= begin) continue;
+
         ExtractedNjBlock block{};
         block.kind = candidate.kind == CandidateAddress::Kind::Motion
             ? ExtractedNjBlock::Kind::Motion
@@ -325,10 +336,14 @@ void resolveObjectNjLayout(
         block.size = effectiveEnd - begin;
         block.includesNjtlPrefix = includesNjtlPrefix;
         block.sourceObjectAddress = sourceObjectAddress;
+        resolveObjectNjLayout(block, payload, begin, effectiveEnd, endian);
+        block.nativeSource = detail::describeNativeAsset(payload, { begin, effectiveEnd - begin },
+            block.kind == ExtractedNjBlock::Kind::Motion, block.modelBlockOffset, block.textureListOffset,
+            block.wrapperLayout == "mld-object-wrapper" || block.wrapperLayout == "legacy-0x10-wrapper", endian);
+        if (block.nativeSource.owned) block.size = block.nativeSource.owned->size;
         block.bytes.assign(
             payload.begin() + static_cast<std::ptrdiff_t>(begin),
-            payload.begin() + static_cast<std::ptrdiff_t>(effectiveEnd));
-        resolveObjectNjLayout(block, payload, begin, effectiveEnd, endian);
+            payload.begin() + static_cast<std::ptrdiff_t>(begin + block.size));
         blocks.push_back(std::move(block));
     }
 
@@ -1592,7 +1607,13 @@ model::MldFile MldParser::parseBytes(
         }
     }
 
-    const auto njBlocks = buildExtractedNjBlocks(payload, objectAddresses, motionAddresses, textureAddresses, file.endian);
+    std::set<std::size_t> independentBoundaries{ payload.size(), 0x14U, file.header.indexTableOffset };
+    for (const auto address : groundAddresses) independentBoundaries.insert(address);
+    for (const auto& [address, list] : file.u32Lists) independentBoundaries.insert(address);
+    if (file.header.textureTableOffset != 0U && file.header.textureTableOffset < payload.size())
+        independentBoundaries.insert(file.header.textureTableOffset);
+    const auto njBlocks = buildExtractedNjBlocks(payload, objectAddresses, motionAddresses, textureAddresses,
+        file.endian, independentBoundaries);
     for (const auto address : textureAddresses)
         file.textureListResources.emplace(address, parseTextureListResource(payload, address, file.endian));
     for (const auto& block : njBlocks) {
@@ -1602,6 +1623,7 @@ model::MldFile MldParser::parseBytes(
             resource.sourceAddress = sourceAddress;
             resource.blockOffset = block.offset;
             resource.blockSize = block.size;
+            resource.nativeSource = block.nativeSource;
             resource.includesNjtlPrefix = block.includesNjtlPrefix;
             resource.modelBlockOffset = block.modelBlockOffset;
             resource.modelReadOffset = block.modelReadOffset;
@@ -1624,12 +1646,17 @@ model::MldFile MldParser::parseBytes(
                     .sourceOffset = sourceAddress,
                 });
             }
+            for (const auto& message : resource.nativeSource.diagnostics)
+                resource.diagnostics.push_back({ model::MldDiagnostic::Severity::Warning, message, sourceAddress });
+            if (!resource.nativeSource.owned || !resource.nativeSource.diagnostics.empty())
+                resource.status = model::MldResourceStatus::Partial;
             file.objectResources.emplace(sourceAddress, std::move(resource));
         } else {
             model::MldMotionResource resource{};
             resource.sourceAddress = block.offset;
             resource.blockOffset = block.offset;
             resource.blockSize = block.size;
+            resource.nativeSource = block.nativeSource;
             resource.rawBytes = block.bytes;
             resource.structure = spice::modeling::File::AnimationFile::parse_structure(
                 asByteSpan(resource.rawBytes));
@@ -1657,6 +1684,10 @@ model::MldFile MldParser::parseBytes(
                         : std::optional<std::uint32_t>(block.offset),
                 });
             }
+            for (const auto& message : resource.nativeSource.diagnostics)
+                resource.diagnostics.push_back({ model::MldDiagnostic::Severity::Warning, message, block.offset });
+            if (!resource.nativeSource.owned || !resource.nativeSource.diagnostics.empty())
+                resource.status = model::MldResourceStatus::Partial;
             file.motionResources.emplace(block.offset, std::move(resource));
         }
     }
@@ -2121,6 +2152,7 @@ ParseResult MldParser::project(const model::MldFile& file, const ParseOptions& o
                 .modelReadOffset = resource.modelReadOffset,
                 .textureListOffset = resource.textureListOffset,
                 .wrapperLayout = resource.wrapperLayout,
+                .nativeSource = resource.nativeSource,
                 .bytes = resource.rawBytes,
             });
             auto& projected = result.extractedNjBlocks.back();
@@ -2139,6 +2171,7 @@ ParseResult MldParser::project(const model::MldFile& file, const ParseOptions& o
                 .kind = ExtractedNjBlock::Kind::Motion,
                 .offset = resource.blockOffset,
                 .size = resource.blockSize,
+                .nativeSource = resource.nativeSource,
                 .bytes = resource.rawBytes,
             });
         }

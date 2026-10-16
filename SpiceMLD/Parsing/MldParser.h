@@ -126,6 +126,7 @@ struct ExtractedNjBlock {
     std::optional<std::size_t> modelReadOffset{};
     std::optional<std::uint32_t> textureListOffset{};
     std::string wrapperLayout{};
+    model::MldNativeAssetSource nativeSource{};
     std::vector<std::uint8_t> bytes{};
     std::optional<std::vector<std::string>> textureNames{};
     bool textureListValid = true;
