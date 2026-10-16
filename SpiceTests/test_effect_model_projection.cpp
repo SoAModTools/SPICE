@@ -228,7 +228,7 @@ TEST(MldMotionListProjection, AbsentAndMalformedListsNeverCertifyEmpty) {
             Case{0x240, 0, MldMotionListStatus::PointerOutOfBounds},
             Case{0xffffffff, 0, MldMotionListStatus::PointerOutOfBounds},
             Case{0x23e, 0, MldMotionListStatus::TruncatedCount},
-            Case{0x100, 65537, MldMotionListStatus::ExcessiveCount},
+            Case{0x100, 65537, MldMotionListStatus::TruncatedValues},
             Case{0x100, 81, MldMotionListStatus::TruncatedValues}}) {
             auto bytes = listBytes(endian);
             EndianSpanWriter w(bytes, endian);
@@ -248,7 +248,12 @@ TEST(MldMotionListProjection, AbsentAndMalformedListsNeverCertifyEmpty) {
                 EXPECT_EQ(MldMotionListProjector::selectImportedEntry(*reimported.document, 0, reimported.receipt).listStatus,
                     MldMotionListStatus::Absent);
                 auto edited = *imported.document; edited.entries[0].motionSlots.push_back(std::nullopt);
-                EXPECT_FALSE(MldDocumentWriter::write(edited, target, &imported.receipt).ok());
+                const auto expanded = MldDocumentWriter::write(edited, target, &imported.receipt);
+                ASSERT_TRUE(expanded.ok());
+                const auto expandedImport = MldDocumentImporter::importBytes(expanded.bytes);
+                ASSERT_TRUE(expandedImport.ok());
+                ASSERT_EQ(expandedImport.document->entries.front().motionSlots.size(), 1U);
+                EXPECT_FALSE(expandedImport.document->entries.front().motionSlots.front());
             } else EXPECT_FALSE(written.ok());
         }
     }

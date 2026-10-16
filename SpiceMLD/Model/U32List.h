@@ -48,14 +48,7 @@ using U32ListWarningSink = std::function<void(const std::string&)>;
 
     const std::size_t count = static_cast<std::size_t>(*countOpt);
     out.declaredCount = *countOpt;
-    constexpr std::size_t hardCap = 1U << 16;
-    if (count > hardCap) {
-        out.status = U32ListStatus::ExcessiveCount;
-        warningSink(label + " list count suspiciously large (" + std::to_string(count) + "); ignoring list.");
-        return out;
-    }
-
-    if (offset + 4 + (count * 4) > bytes.size()) {
+    if (count > (bytes.size() - offset - 4U) / 4U) {
         out.status = U32ListStatus::TruncatedValues;
         warningSink(label + " list overruns file bounds (ptr=" + std::to_string(pointer) +
             ", count=" + std::to_string(count) + ")");

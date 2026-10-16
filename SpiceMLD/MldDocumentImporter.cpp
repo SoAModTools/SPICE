@@ -291,6 +291,9 @@ void preserveFragment(detail::MldImportState& state,
             .height = texture.height,
             .decoded = texture.decoded,
             .rgba8 = texture.rgba8,
+            .nativeRecordWords = { texture.rawRecordWord0, texture.rawRecordWord1 },
+            .alignmentPrefixBytes = texture.alignmentPrefixBytes,
+            .trailingBlockBytes = texture.trailingBlockBytes,
         });
         document.textureArchives.push_back(std::move(archive));
         ordered.emplace_back(source.textureArchive->archiveStartOffset, id);
@@ -315,6 +318,10 @@ void preserveFragment(detail::MldImportState& state,
             .groundSlots = resolveSlots(entry.groundAddresses, groundIds),
             .motionSlots = resolveSlots(entry.motionAddresses, motionIds),
             .textureList = resolveSlot(entry.texturesPointer, textureListIds),
+            .presentEmptyLists = {
+                record.groundLinksPointer != 0U, record.paramList2Pointer != 0U,
+                record.functionParametersPointer != 0U, record.objectAddressesPointer != 0U,
+                record.groundAddressesPointer != 0U, record.motionAddressesPointer != 0U },
         };
         document.entries.push_back(std::move(output));
         const auto offset = source.header.indexTableOffset + entry.tableIndex * 0x68U;
@@ -386,6 +393,7 @@ MldDocumentImportResult MldDocumentImporter::importBytes(
     result.receipt.sourceSize = bytes.size();
     result.receipt.decodedSize = parsed.decodedBytes.size();
     result.document = makeDocument(parsed, result.receipt);
+    result.document->retainIds();
     if (hasIncompleteOwnedPayload(*result.document)) {
         result.diagnostics.push_back({ MldDiagnosticSeverity::Error,
             "The MLD contains a referenced resource whose bounded bytes could not be owned." });

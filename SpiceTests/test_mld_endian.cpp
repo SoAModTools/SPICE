@@ -873,6 +873,293 @@ TEST(MldNativeOwnership, ReportsTruncatedRelocationsAndOutOfBoundsWrappers) {
     EXPECT_FALSE(outside.owned);
 }
 
+TEST(MldContainerRebuild, EmptyContainersAndPresentEmptyListsHaveDistinctEncodings) {
+    using namespace spice::mld;
+    for (const auto platform : { MldPlatform::GameCube, MldPlatform::Dreamcast }) {
+        for (const auto wrapper : { MldWrapper::Raw, MldWrapper::Aklz }) {
+            if (platform == MldPlatform::Dreamcast && wrapper == MldWrapper::Aklz) continue;
+            const MldWriteTarget target{ platform, wrapper, MldContainerLayout::Rebuild };
+            MldDocument document{};
+            const auto empty = MldDocumentWriter::write(document, target);
+            ASSERT_TRUE(empty.ok());
+            const auto emptyImport = MldDocumentImporter::importBytes(empty.bytes);
+            ASSERT_TRUE(emptyImport.ok());
+            EXPECT_TRUE(emptyImport.document->entries.empty());
+            EXPECT_EQ(emptyImport.receipt.platform, platform);
+            auto entry = MldEntry{ .entryId = 42U, .functionName = "empty-lists" };
+            entry.presentEmptyLists.motionSlots = true;
+            entry.presentEmptyLists.functionParameters = true;
+            const auto added = MldContainerEditor::insertEntry(document, entry, 0U);
+            ASSERT_TRUE(added.ok());
+            const auto written = MldDocumentWriter::write(document, target);
+            ASSERT_TRUE(written.ok());
+            const auto parsed = MldParser{}.parseBytes(written.bytes);
+            ASSERT_EQ(parsed.entries.size(), 1U);
+            EXPECT_EQ(parsed.entries.front().objectAddressesPointer, 0U);
+            EXPECT_NE(parsed.entries.front().motionAddressesPointer, 0U);
+            EXPECT_NE(parsed.entries.front().functionParametersPointer, 0U);
+            EXPECT_EQ(parsed.entries.front().entry.motionAddresses->declaredCount, 0U);
+            auto imported = MldDocumentImporter::importBytes(written.bytes);
+            ASSERT_TRUE(imported.ok());
+            EXPECT_FALSE(imported.document->entries.front().presentEmptyLists.objectSlots);
+            EXPECT_TRUE(imported.document->entries.front().presentEmptyLists.motionSlots);
+            ASSERT_TRUE(MldContainerEditor::removeEntry(*imported.document, imported.document->entries.front().id).ok());
+            const auto removed = MldDocumentWriter::write(*imported.document, target, &imported.receipt);
+            ASSERT_TRUE(removed.ok());
+            EXPECT_TRUE(MldDocumentImporter::importBytes(removed.bytes).document->entries.empty());
+        }
+    }
+}
+
+TEST(MldContainerRebuild, EntryCompositionAndLargerReplacementsKeepOtherAssignmentsIndependent) {
+    using namespace spice::mld;
+    for (const auto endian : { Endian::Big, Endian::Little }) {
+        const auto source = makeNativeOwnershipMld(endian, endian);
+        auto imported = MldDocumentImporter::importBytes(source);
+        ASSERT_TRUE(imported.ok());
+        auto& document = *imported.document;
+        const auto originalEntry = document.entries.front().id;
+        auto other = document.entries.front();
+        other.entryId = 98U;
+        const auto copiedEntry = MldContainerEditor::insertEntry(document, other, 1U);
+        ASSERT_TRUE(copiedEntry.ok());
+        auto package = MldContainerEditor::packageObject(document, document.objects.front().id);
+        ASSERT_TRUE(package.has_value());
+        auto bytes = spice::modeling::ModelDocumentCodec::encode(
+            *std::get<std::shared_ptr<const spice::modeling::ModelDocument>>(package->payload)).bytes;
+        bytes.insert(bytes.begin() + 0x3CU, 32U, 0U);
+        writeU32(bytes, 4U, 0x54U, endian);
+        const auto larger = spice::modeling::ModelDocumentCodec::decode(bytes);
+        ASSERT_TRUE(larger.ok());
+        package->payload = larger.document;
+        const auto replacement = MldContainerEditor::replaceObject(document, originalEntry, 0U, *package);
+        ASSERT_TRUE(replacement.ok());
+        EXPECT_NE(document.entries[0].objectSlots[0], document.entries[1].objectSlots[0]);
+        EXPECT_EQ(document.entries[0].objectSlots[2], document.entries[1].objectSlots[0]);
+        const auto oldMotion = document.motions.front();
+        auto motionBytes = std::get<MldDecodedMotion>(oldMotion.payload).variants.front().document;
+        auto motionEncoding = spice::modeling::MotionDocumentCodec::encode(*motionBytes).bytes;
+        motionEncoding.insert(motionEncoding.begin() + 24U, 64U, 0U);
+        writeU32(motionEncoding, 4U, 80U, endian);
+        ASSERT_TRUE(MldContainerEditor::replaceMotion(document, originalEntry, 0U, MldOpaquePayload{ motionEncoding }).ok());
+        ASSERT_TRUE(MldContainerEditor::appendMotion(document, originalEntry, oldMotion.payload).ok());
+        ASSERT_TRUE(MldContainerEditor::appendObject(document, originalEntry, *package).ok());
+        ASSERT_TRUE(MldContainerEditor::moveEntry(document, *copiedEntry.id, 0U).ok());
+        const auto scratch = MldContainerEditor::insertEntry(document, {}, 0U);
+        ASSERT_TRUE(scratch.ok());
+        ASSERT_TRUE(MldContainerEditor::removeEntry(document, *scratch.id).ok());
+        const MldWriteTarget target{ endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw };
+        const auto written = MldDocumentWriter::write(document, target, &imported.receipt);
+        ASSERT_TRUE(written.ok());
+        const auto check = MldParser{}.parseBytes(written.bytes);
+        ASSERT_EQ(check.entries.size(), 2U);
+        EXPECT_EQ(check.entries[0].entry.entryId, 98U);
+        const auto& oldSlots = check.entries[0].entry.objectAddresses->values;
+        const auto& newSlots = check.entries[1].entry.objectAddresses->values;
+        ASSERT_EQ(oldSlots.size(), 3U);
+        ASSERT_EQ(newSlots.size(), 4U);
+        EXPECT_EQ(oldSlots[0], oldSlots[2]);
+        EXPECT_EQ(oldSlots[0], newSlots[2]);
+        EXPECT_NE(oldSlots[0], newSlots[0]);
+        EXPECT_EQ(newSlots[1], 0U);
+        EXPECT_EQ(check.objectResources.at(oldSlots[0]).nativeSource.chunks.back().payload.size, 0x34U);
+        EXPECT_EQ(check.objectResources.at(newSlots[0]).nativeSource.chunks.back().payload.size, 0x54U);
+        const auto oldMotionAddress = check.entries[0].entry.motionAddresses->values[0];
+        const auto newMotionAddress = check.entries[1].entry.motionAddresses->values[0];
+        EXPECT_EQ(check.motionResources.at(oldMotionAddress).rawBytes.size(), 36U);
+        EXPECT_EQ(check.motionResources.at(newMotionAddress).rawBytes, motionEncoding);
+        EXPECT_EQ(check.textureArchive->entries.front().encodedData,
+            MldParser{}.parseBytes(source).textureArchive->entries.front().encodedData);
+        EXPECT_TRUE(MldDocumentImporter::importBytes(written.bytes).ok());
+        EXPECT_EQ(MldDocumentWriter::write(document, target, &imported.receipt).bytes, written.bytes);
+    }
+}
+
+TEST(MldContainerRebuild, UnselectedAssetsDoNotCarryObsoleteAllocationsIntoOutput) {
+    using namespace spice::mld;
+    auto imported = MldDocumentImporter::importBytes(makeNativeOwnershipMld(Endian::Big, Endian::Big));
+    ASSERT_TRUE(imported.ok());
+    auto& document = *imported.document;
+    document.entries.front().objectSlots.clear();
+    document.entries.front().motionSlots.clear();
+    document.opaqueMembers.clear();
+    std::erase_if(document.layout, [](const auto& item) { return std::holds_alternative<MldOpaqueMemberId>(item); });
+    const MldWriteTarget target{ MldPlatform::GameCube, MldWrapper::Raw, MldContainerLayout::Rebuild };
+    const auto written = MldDocumentWriter::write(document, target, &imported.receipt);
+    ASSERT_TRUE(written.ok());
+    const auto parsed = MldParser{}.parseBytes(written.bytes);
+    EXPECT_TRUE(parsed.objectResources.empty());
+    EXPECT_TRUE(parsed.motionResources.empty());
+    EXPECT_TRUE(parsed.textureArchive.has_value());
+    EXPECT_LT(written.bytes.size(), 0x300U);
+    const auto again = MldDocumentImporter::importBytes(written.bytes);
+    ASSERT_TRUE(again.ok());
+    EXPECT_EQ(MldDocumentWriter::write(*again.document, target, &again.receipt).bytes, written.bytes);
+}
+
+TEST(MldContainerRebuild, ExplicitOpaqueRebuildReportsLimitsAndDoesNotRequireSourceOffsets) {
+    using namespace spice::mld;
+    MldDocument document{};
+    ASSERT_TRUE(MldContainerEditor::insertEntry(document, {}, 0U).ok());
+    const std::vector<std::uint8_t> marker{ 0xADU, 0xDEU, 0xCCU, 0xAAU, 0xBBU };
+    document.opaqueMembers.push_back({ MldOpaqueMemberId{1U}, "retained", {marker} });
+    document.layout.push_back(MldOpaqueMemberId{1U});
+    const auto written = MldDocumentWriter::write(document,
+        { MldPlatform::Dreamcast, MldWrapper::Raw, MldContainerLayout::Rebuild });
+    ASSERT_TRUE(written.ok());
+    EXPECT_NE(std::search(written.bytes.begin(), written.bytes.end(), marker.begin(), marker.end()), written.bytes.end());
+    EXPECT_TRUE(std::any_of(written.diagnostics.begin(), written.diagnostics.end(), [](const auto& diagnostic) {
+        return diagnostic.severity == MldDiagnosticSeverity::Warning;
+    }));
+}
+
+TEST(MldContainerRebuild, CountsUseFormatBoundsInsteadOfLegacySizeCaps) {
+    using namespace spice::mld;
+    MldDocument document{};
+    ASSERT_TRUE(MldContainerEditor::insertEntry(document, {}, 0U).ok());
+    document.entries.front().functionParameters.resize(65537U, 17U);
+    document.textureLists.push_back({ .id = MldTextureListId{1U}, .names = std::vector<std::string>(4097U, "x") });
+    document.layout.push_back(MldTextureListId{1U});
+    document.entries.front().textureList = MldTextureListId{1U};
+    for (const auto platform : { MldPlatform::GameCube, MldPlatform::Dreamcast }) {
+        const auto written = MldDocumentWriter::write(document, { platform, MldWrapper::Raw });
+        ASSERT_TRUE(written.ok());
+        const auto imported = MldDocumentImporter::importBytes(written.bytes);
+        ASSERT_TRUE(imported.ok());
+        EXPECT_EQ(imported.document->entries.front().functionParameters.size(), 65537U);
+        EXPECT_EQ(imported.document->textureLists.front().names.size(), 4097U);
+    }
+}
+
+TEST(MldContainerRebuild, FailedEntryAndSlotEditsLeaveAssignmentsUntouched) {
+    using namespace spice::mld;
+    MldDocument document{};
+    const auto added = MldContainerEditor::insertEntry(document, {}, 0U);
+    ASSERT_TRUE(added.ok());
+    const auto before = document.layout;
+    EXPECT_FALSE(MldContainerEditor::insertEntry(document, {}, 2U).ok());
+    EXPECT_FALSE(MldContainerEditor::moveEntry(document, *added.id, 1U).ok());
+    EXPECT_FALSE(MldContainerEditor::removeEntry(document, MldEntryId{99U}).ok());
+    EXPECT_FALSE(MldContainerEditor::replaceObject(document, *added.id, 0U, {}).ok());
+    EXPECT_FALSE(MldContainerEditor::appendMotion(document, MldEntryId{99U}, MldOpaquePayload{{1U}}).ok());
+    EXPECT_EQ(document.layout, before);
+    EXPECT_EQ(document.entries.size(), 1U);
+    EXPECT_TRUE(document.objects.empty());
+    EXPECT_TRUE(document.motions.empty());
+}
+
+TEST(MldContainerRebuild, ObjectPackagesCarryIndependentListsAndEncodedTextureMetadata) {
+    using namespace spice::mld;
+    for (const auto endian : { Endian::Big, Endian::Little }) {
+        auto document = makeTextureBindingDocument(endian);
+        const auto oldEntryBinding = document.entries.front().textureList;
+        const auto oldModelBinding = document.objects.front().textureList;
+        auto package = MldContainerEditor::packageObject(document, document.objects.front().id);
+        ASSERT_TRUE(package);
+        ASSERT_TRUE(package->textureList);
+        ASSERT_FALSE(package->textures.empty());
+        const auto oldBinding = MldTextureResolver::resolveObjectTexture(document, document.objects.front().id, 0U);
+        ASSERT_TRUE(oldBinding.resolved());
+        const auto oldImage = oldBinding.texture->encodedBytes;
+        const auto changedImage = std::find_if(package->textures.begin(), package->textures.end(),
+            [&](const auto& item) { return item.name == oldBinding.name; });
+        ASSERT_NE(changedImage, package->textures.end());
+        changedImage->encodedBytes.back() ^= 1U;
+        const auto newImage = changedImage->encodedBytes;
+        auto collision = MldContainerEditor::appendObject(document, document.entries.front().id, *package);
+        ASSERT_TRUE(collision.ok());
+        EXPECT_FALSE(collision.diagnostics.empty());
+        EXPECT_EQ(document.entries.front().textureList, oldEntryBinding);
+        EXPECT_EQ(document.objects.front().textureList, oldModelBinding);
+        EXPECT_NE(document.objects.back().textureList, oldModelBinding);
+        const auto newBinding = MldTextureResolver::resolveObjectTexture(document, *collision.id, 0U);
+        ASSERT_TRUE(newBinding.resolved());
+        EXPECT_NE(newBinding.name, oldBinding.name);
+        EXPECT_EQ(newBinding.texture->encodedBytes, newImage);
+        EXPECT_EQ(MldTextureResolver::resolveObjectTexture(document, document.objects.front().id, 0U).texture->encodedBytes, oldImage);
+        document.textureArchives.front().textures.back().nativeRecordWords[0] = 0x12345678U;
+        const auto written = MldDocumentWriter::write(document,
+            { endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw });
+        ASSERT_TRUE(written.ok());
+        const auto imported = MldDocumentImporter::importBytes(written.bytes);
+        ASSERT_TRUE(imported.ok());
+        EXPECT_EQ(imported.document->textureArchives.front().textures.size(), document.textureArchives.front().textures.size());
+        EXPECT_EQ(imported.document->textureArchives.front().textures.back().nativeRecordWords[0], 0x12345678U);
+        ASSERT_EQ(imported.document->entries.front().objectSlots.size(), document.entries.front().objectSlots.size());
+        const auto entry = imported.document->entries.front().id;
+        const auto originalTexture = MldTextureResolver::resolveEntryObjectTexture(*imported.document, entry, 0U, 0U);
+        const auto replacementTexture = MldTextureResolver::resolveEntryObjectTexture(*imported.document, entry, 2U, 0U);
+        ASSERT_TRUE(originalTexture.resolved());
+        ASSERT_TRUE(replacementTexture.resolved());
+        EXPECT_EQ(originalTexture.texture->encodedBytes, oldImage);
+        EXPECT_EQ(replacementTexture.texture->encodedBytes, newImage);
+    }
+}
+
+TEST(MldContainerRebuild, DifferentNativeEncodingsCannotShareOneMotionResource) {
+    using namespace spice::mld;
+    auto source = makeNativeOwnershipMld(Endian::Little, Endian::Little);
+    auto first = MldDocumentImporter::importBytes(source);
+    ASSERT_TRUE(first.ok());
+    writeU32(source, 0x24CU, 99U, Endian::Little);
+    const auto second = MldDocumentImporter::importBytes(source);
+    ASSERT_TRUE(second.ok());
+    auto payload = std::get<MldDecodedMotion>(first.document->motions.front().payload);
+    payload.variants.push_back(std::get<MldDecodedMotion>(second.document->motions.front().payload).variants.front());
+    ASSERT_TRUE(MldContainerEditor::replaceMotion(*first.document, first.document->entries.front().id, 0U, payload).ok());
+    const auto written = MldDocumentWriter::write(*first.document,
+        { MldPlatform::Dreamcast, MldWrapper::Raw, MldContainerLayout::Rebuild }, &first.receipt);
+    EXPECT_FALSE(written.ok());
+    EXPECT_TRUE(written.bytes.empty());
+}
+
+TEST(MldContainerRebuild, RemovedIdentitiesAreNotReusedForNewEntries) {
+    using namespace spice::mld;
+    MldDocument document{};
+    const auto first = MldContainerEditor::insertEntry(document, {}, 0U);
+    ASSERT_TRUE(first.ok());
+    ASSERT_TRUE(MldContainerEditor::removeEntry(document, *first.id).ok());
+    const auto next = MldContainerEditor::insertEntry(document, {}, 0U);
+    ASSERT_TRUE(next.ok());
+    EXPECT_GT(next.id->value, first.id->value);
+    auto imported = MldDocumentImporter::importBytes(makeNativeOwnershipMld(Endian::Big, Endian::Big));
+    ASSERT_TRUE(imported.ok());
+    const auto sourceId = imported.document->entries.front().id;
+    ASSERT_TRUE(MldContainerEditor::removeEntry(*imported.document, sourceId).ok());
+    const auto fresh = MldContainerEditor::insertEntry(*imported.document, {}, 0U);
+    ASSERT_TRUE(fresh.ok());
+    EXPECT_GT(fresh.id->value, sourceId.value);
+}
+
+TEST(MldContainerRebuild, RebindingAnObjectRetainsItsOwnedOpaqueGapsAndTail) {
+    using namespace spice::mld;
+    for (const auto endian : { Endian::Big, Endian::Little }) {
+        auto imported = MldDocumentImporter::importBytes(makeNativeOwnershipMld(endian, endian, true));
+        ASSERT_TRUE(imported.ok());
+        const auto binding = imported.document->objects.front().textureList;
+        ASSERT_TRUE(binding);
+        auto list = std::find_if(imported.document->textureLists.begin(), imported.document->textureLists.end(),
+            [&](const auto& item) { return item.id == *binding; });
+        ASSERT_NE(list, imported.document->textureLists.end());
+        list->names.front() = "replacement_with_a_longer_name";
+        const auto written = MldDocumentWriter::write(*imported.document,
+            { endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw }, &imported.receipt);
+        ASSERT_TRUE(written.ok());
+        const auto check = MldParser{}.parseBytes(written.bytes);
+        ASSERT_EQ(check.objectResources.size(), 1U);
+        const auto& object = check.objectResources.begin()->second;
+        EXPECT_NE(std::find(object.rawBytes.begin(), object.rawBytes.end(), 0xA5U), object.rawBytes.end());
+        EXPECT_NE(std::find(object.rawBytes.begin(), object.rawBytes.end(), 0x5AU), object.rawBytes.end());
+        const auto reimported = MldDocumentImporter::importBytes(written.bytes);
+        ASSERT_TRUE(reimported.ok());
+        const auto id = reimported.document->objects.front().textureList;
+        const auto rebound = std::find_if(reimported.document->textureLists.begin(), reimported.document->textureLists.end(),
+            [&](const auto& item) { return item.id == id; });
+        ASSERT_NE(rebound, reimported.document->textureLists.end());
+        EXPECT_EQ(rebound->names.front(), "replacement_with_a_longer_name");
+    }
+}
+
 TEST(MldTextureBindings, ImportsAndResolvesIndependentListsAcrossPlatformsAndCompression) {
     using namespace spice::mld;
     for (const auto target : {MldWriteTarget{MldPlatform::Dreamcast, MldWrapper::Raw},

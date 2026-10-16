@@ -14,7 +14,6 @@ namespace {
 
 constexpr std::size_t kRecordSize = 44U;
 constexpr std::size_t kNameSize = 32U;
-constexpr std::size_t kHardCap = 4096U;
 constexpr std::uint32_t kDreamcastAlignFlag = 0x80000000U;
 
 void addDiagnostic(std::vector<model::MldDiagnostic>& diagnostics,
@@ -107,11 +106,6 @@ bool initializeRecords(model::MldTextureArchive& out,
     if (!count.has_value()) {
         addDiagnostic(out.diagnostics, model::MldDiagnostic::Severity::Error,
             "Texture archive record count is unreadable.", textureTableOffset);
-        return false;
-    }
-    if (*count > kHardCap) {
-        addDiagnostic(out.diagnostics, model::MldDiagnostic::Severity::Error,
-            "Texture archive record count exceeds the safety cap.", textureTableOffset);
         return false;
     }
     if (*count > (std::numeric_limits<std::size_t>::max() - 4U) / kRecordSize) {

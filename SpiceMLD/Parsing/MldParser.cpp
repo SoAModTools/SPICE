@@ -545,13 +545,9 @@ using SpatialOwnerMap = std::unordered_map<std::uint32_t, std::vector<BlockOwner
 
 [[nodiscard]] bool isPlausibleMldHeader(std::span<const std::uint8_t> payload, const model::MldHeader& header) {
     constexpr std::size_t entrySize = 0x68U;
-    constexpr std::uint32_t hardEntryCap = 1U << 16U;
-    if (header.entryCount == 0U || header.entryCount > hardEntryCap) {
-        return false;
-    }
     const auto tableOffset = static_cast<std::size_t>(header.indexTableOffset);
     const auto count = static_cast<std::size_t>(header.entryCount);
-    if (tableOffset >= payload.size() || count > ((payload.size() - tableOffset) / entrySize)) {
+    if (tableOffset < 0x14U || tableOffset > payload.size() || count > ((payload.size() - tableOffset) / entrySize)) {
         return false;
     }
     return true;
@@ -633,11 +629,10 @@ void addTextureListDiagnostic(model::MldTextureListResource& resource,
     constexpr std::uint32_t kNjtlTag = 0x4E4A544CU;
     constexpr std::uint32_t kGjtlTag = 0x474A544CU;
     constexpr std::size_t textureRecordStride = 12U;
-    constexpr std::uint32_t hardCap = 4096U;
     model::MldTextureListResource resource{};
     resource.sourceAddress = texturesPointer;
     std::size_t njtlOffset = static_cast<std::size_t>(texturesPointer);
-    if (njtlOffset > payload.size() || 12U > payload.size() - njtlOffset) {
+    if (njtlOffset > payload.size() || 8U > payload.size() - njtlOffset) {
         resource.status = model::MldResourceStatus::Failed;
         addTextureListDiagnostic(resource, model::MldDiagnostic::Severity::Error,
             "Texture-list pointer is outside the decoded MLD payload.", njtlOffset);
@@ -663,7 +658,7 @@ void addTextureListDiagnostic(model::MldTextureListResource& resource,
     }
     if (tag != kNjtlTag && tag != kGjtlTag) {
         const auto count = reader.try_read_u32(njtlOffset + 4U);
-        if (count.has_value() && *count <= hardCap &&
+        if (count.has_value() &&
             njtlOffset + 8U + (static_cast<std::size_t>(*count) * textureRecordStride) <= payload.size()) {
             resource.layout = model::MldTextureListLayout::CountedRecords;
             resource.resolvedListOffset = texturesPointer;
@@ -719,7 +714,7 @@ void addTextureListDiagnostic(model::MldTextureListResource& resource,
 
     const auto blockSize = reader.try_read_u32(njtlOffset + 4U);
     const auto count = reader.try_read_u32(njtlOffset + 12U);
-    if (!blockSize.has_value() || !count.has_value() || *count > hardCap) {
+    if (!blockSize.has_value() || !count.has_value()) {
         resource.status = model::MldResourceStatus::Failed;
         addTextureListDiagnostic(resource, model::MldDiagnostic::Severity::Error,
             "Texture-list header has an invalid size or record count.", njtlOffset);
@@ -747,6 +742,13 @@ void addTextureListDiagnostic(model::MldTextureListResource& resource,
         payloadSize);
 
     const EndianReader textureReader(texturePayload, endian);
+    if (texturePayload.size() < textureRecordTableOffset
+        || *count > (texturePayload.size() - textureRecordTableOffset) / textureRecordSize) {
+        resource.status = model::MldResourceStatus::Partial;
+        addTextureListDiagnostic(resource, model::MldDiagnostic::Severity::Warning,
+            "Texture-list record table overruns the declared chunk.", payloadStart);
+        return resource;
+    }
     resource.entries.reserve(*count);
     for (std::uint32_t i = 0; i < *count; ++i) {
         const std::size_t recordOffset = textureRecordTableOffset + (static_cast<std::size_t>(i) * textureRecordSize);
@@ -1539,7 +1541,8 @@ model::MldFile MldParser::parseBytes(
     }
     file.decodedBytes.assign(payload.begin(), payload.end());
     file.originalBytes = file.decodedBytes;
-    if (file.header.entryCount == 0U || file.entries.empty()) {
+    if (file.entries.size() != file.header.entryCount
+        || !detectMldEndian(payload).has_value()) {
         file.parseStatus = model::MldParseStatus::Failed;
         addCanonicalDiagnostic(file, model::MldDiagnostic::Severity::Error, "Failed to parse MLD index entries.");
         return file;
@@ -2030,7 +2033,7 @@ ParseResult MldParser::project(const model::MldFile& file, const ParseOptions& o
         appendDiagnostics(file.textureArchive->diagnostics);
         for (const auto& entry : file.textureArchive->entries) appendDiagnostics(entry.diagnostics);
     }
-    if (file.parseStatus == model::MldParseStatus::Failed || file.entries.empty()) {
+    if (file.parseStatus == model::MldParseStatus::Failed) {
         if (result.diagnostics.empty()) {
             result.diagnostics.push_back(ParseDiagnostic{
                 .severity = ParseDiagnostic::Severity::Error,

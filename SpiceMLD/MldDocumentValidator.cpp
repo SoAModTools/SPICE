@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <set>
+#include <limits>
 #include <type_traits>
 
 namespace spice::mld {
@@ -35,7 +36,6 @@ MldDocumentValidationResult MldDocumentValidator::validate(
     const MldWriteTarget& target,
     const MldImportReceipt* receipt) {
     MldDocumentValidationResult result{};
-    if (document.entries.empty()) error(result, "An MLD document must contain at least one index entry.");
     if (target.platform == MldPlatform::Dreamcast && target.wrapper != MldWrapper::Raw) {
         error(result, "Dreamcast MLD output must be raw.");
     }
@@ -58,7 +58,8 @@ MldDocumentValidationResult MldDocumentValidator::validate(
     }
     for (const auto& list : document.textureLists) {
         if (!list.complete) error(result, "An incomplete imported texture list cannot be encoded as a complete list.");
-        if (list.names.size() > 4096U) error(result, "A texture list exceeds the supported native slot count.");
+        if (list.names.size() > std::numeric_limits<std::uint32_t>::max())
+            error(result, "A texture-list count exceeds the native 32-bit field.");
         for (const auto& name : list.names)
             if (std::any_of(name.begin(), name.end(), [](unsigned char ch) { return ch < 32U || ch > 126U; }))
                 error(result, "Texture-list names must be ASCII without embedded nulls.");
@@ -116,44 +117,30 @@ MldDocumentValidationResult MldDocumentValidator::validate(
     if (document.layout.size() != expectedLayoutSize)
         error(result, "The top-level layout must contain every resource exactly once.");
 
-    if (document.hasOpaqueContent() && (receipt == nullptr || !receipt->state_)) {
-        error(result, "Writing opaque MLD content requires the matching import receipt.");
+    if (document.hasOpaqueContent() && target.layout != MldContainerLayout::Rebuild
+        && (receipt == nullptr || !receipt->state_)) {
+        error(result, "Preserving opaque MLD content requires the matching import receipt; explicit Rebuild copies opaque bytes with diagnostics.");
     }
-    if (document.hasOpaqueContent() && receipt != nullptr && receipt->platform != target.platform) {
+    if (document.hasOpaqueContent() && target.layout != MldContainerLayout::Rebuild
+        && receipt != nullptr && receipt->platform != target.platform) {
         error(result, "Opaque MLD resources cannot be converted across platforms in this release.");
     }
     if (receipt != nullptr && receipt->state_) {
-        for (std::size_t i = 0; i < receipt->state_->encodingSkeleton.entries.size(); ++i) {
-            const auto& source = receipt->state_->encodingSkeleton.entries[i].entry;
-            for (const auto& list : {source.groundLinks, source.paramList2, source.functionParameters,
-                source.objectAddresses, source.groundAddresses, source.motionAddresses}) {
-                if (list && !list->valid)
-                    error(result, "An invalid source list cannot be rewritten as an empty MLD list.");
+        const auto& state = *receipt->state_;
+        if (target.layout == MldContainerLayout::Automatic)
+            for (std::size_t i = 0; i < state.entryOrder.size(); ++i) {
+                if (!contains(document.entries, state.entryOrder[i])) continue;
+                const auto& source = state.encodingSkeleton.entries[i].entry;
+                for (const auto& list : {source.groundLinks, source.paramList2, source.functionParameters,
+                    source.objectAddresses, source.groundAddresses, source.motionAddresses})
+                    if (list && !list->valid)
+                        error(result, "An invalid source list cannot be rewritten implicitly; explicit Rebuild emits the current semantic values with diagnostics.");
             }
-            if (i < document.entries.size()) {
-                const auto& current = document.entries[i];
-                const auto checkAbsent = [&](const auto& list, const auto& values) {
-                    if ((!list || list->pointer == 0U) && !values.empty())
-                        error(result, "Adding slots to an absent source list is not supported by preserving output.");
-                };
-                checkAbsent(source.groundLinks, current.groundLinks);
-                checkAbsent(source.paramList2, current.parameterList2);
-                checkAbsent(source.functionParameters, current.functionParameters);
-                checkAbsent(source.objectAddresses, current.objectSlots);
-                checkAbsent(source.groundAddresses, current.groundSlots);
-                checkAbsent(source.motionAddresses, current.motionSlots);
-            }
-        }
-        if (document.entries.size() != receipt->state_->encodingSkeleton.entries.size())
-            error(result, "This release cannot add or remove MLD index entries during output.");
-        const auto receiptCount = [&](const std::size_t variantIndex) {
-            return std::count_if(receipt->layout.begin(), receipt->layout.end(),
-                [&](const auto& item) { return item.item.index() == variantIndex; });
-        };
-        if (document.objects.size() != receiptCount(MldLayoutItem{ MldObjectId{} }.index())
-            || document.motions.size() != receiptCount(MldLayoutItem{ MldMotionId{} }.index())
-            || document.grounds.size() != receiptCount(MldLayoutItem{ MldGroundId{} }.index()))
-            error(result, "This release cannot add or remove encoded MLD resources during output.");
+        if (document.sourceIdentity.token_ != state.token
+            || receipt->sourceSha256 != state.sourceHash || receipt->sourceSize != state.sourceSize
+            || receipt->decodedSize != state.decodedSize || receipt->platform != state.platform
+            || receipt->wrapper != state.wrapper || receipt->endian != state.endian)
+            error(result, "The import receipt does not match this document's source identity.");
     }
     result.readiness = result.diagnostics.empty() ? MldWriteReadiness::Ready : MldWriteReadiness::Invalid;
     return result;

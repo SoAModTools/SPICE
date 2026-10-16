@@ -6,9 +6,13 @@
 
 namespace spice::mld {
 
+enum class MldContainerLayout { Automatic, Rebuild };
+
 struct MldWriteTarget {
     MldPlatform platform{ MldPlatform::GameCube };
     MldWrapper wrapper{ MldWrapper::Aklz };
+    // Automatic preserves compatible source layouts; structural edits rebuild.
+    MldContainerLayout layout{ MldContainerLayout::Automatic };
 };
 
 enum class MldWriteReadiness { Invalid, Ready };

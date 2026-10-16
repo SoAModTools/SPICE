@@ -29,6 +29,9 @@ std::array<std::uint8_t, 32U> entryBindingHash(const MldEntry& entry) {
     };
     slots(entry.objectSlots); slots(entry.groundSlots); slots(entry.motionSlots);
     word(entry.textureList.has_value()); if (entry.textureList) word(entry.textureList->value);
+    const auto& presence = entry.presentEmptyLists;
+    for (bool value : {presence.groundLinks, presence.parameterList2, presence.functionParameters,
+        presence.objectSlots, presence.groundSlots, presence.motionSlots}) word(value);
     return sha256(bytes);
 }
 }

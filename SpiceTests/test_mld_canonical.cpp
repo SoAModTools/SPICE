@@ -638,6 +638,37 @@ TEST(MldDocument, EditsSourceNeutralGrndContentAndRebuildsIt) {
     EXPECT_EQ(rebuilt->mesh.indices.size(), 6U);
 }
 
+TEST(MldContainerRebuild, ReassemblesNewGroundUnitsAndRegeneratesTheirEntryReferences) {
+    using namespace spice::mld;
+    auto imported = MldDocumentImporter::importBytes(makeGrndMld());
+    ASSERT_TRUE(imported.ok());
+    auto& document = *imported.document;
+    const auto originalEntry = document.entries.front().id;
+    const auto copied = MldContainerEditor::insertEntry(document, document.entries.front(), 1U);
+    ASSERT_TRUE(copied.ok());
+    auto larger = document.grounds.front();
+    auto& grnd = std::get<MldGrndDocument>(larger.payload);
+    grnd.mesh.indices.insert(grnd.mesh.indices.end(), { 0U, 1U, 2U });
+    grnd.mesh.triangleMetadata.push_back(grnd.mesh.triangleMetadata.front());
+    grnd.cells.front().triangleIndices.push_back(1U);
+    ASSERT_TRUE(MldContainerEditor::replaceGround(document, originalEntry, 0U, larger).ok());
+    ASSERT_TRUE(MldContainerEditor::appendGround(document, originalEntry, larger).ok());
+    for (const auto platform : { MldPlatform::GameCube, MldPlatform::Dreamcast }) {
+        const auto written = MldDocumentWriter::write(document,
+            { platform, MldWrapper::Raw, MldContainerLayout::Rebuild }, &imported.receipt);
+        ASSERT_TRUE(written.ok());
+        const auto check = MldParser{}.parseBytes(written.bytes);
+        ASSERT_EQ(check.entries.size(), 2U);
+        const auto& edited = check.entries[0].entry.groundAddresses->values;
+        ASSERT_EQ(edited.size(), 2U);
+        const auto unchanged = check.entries[1].entry.groundAddresses->values.front();
+        EXPECT_NE(edited.front(), unchanged);
+        EXPECT_EQ(check.groundResources.at(unchanged).grnd->mesh.indices.size(), 3U);
+        EXPECT_EQ(check.groundResources.at(edited.front()).grnd->mesh.indices.size(), 6U);
+        EXPECT_EQ(check.groundResources.at(edited.back()).grnd->mesh.indices.size(), 6U);
+    }
+}
+
 TEST(MldDocument, ConstructivelyWritesAndRelocatesEditedTextureLists) {
     spice::mld::MldDocument document{};
     spice::mld::MldEntry entry{};

@@ -32,6 +32,8 @@
       <Filter>Model</Filter>
     </ClInclude>
     <ClInclude Include="Internal\MldNativeAssetLayout.h" />
+    <ClInclude Include="Internal\MldResourceEncoding.h" />
+    <ClInclude Include="MldContainerEditor.h" />
     <ClInclude Include="MldDocumentImporter.h" />
     <ClInclude Include="MldMotionFrameProjector.h" />
     <ClInclude Include="MldMotionListProjection.h" />
@@ -137,6 +139,7 @@
     <ClCompile Include="MldMotionListProjection.cpp" />
     <ClCompile Include="MldDocumentValidator.cpp" />
     <ClCompile Include="MldDocumentWriter.cpp" />
+    <ClCompile Include="MldContainerEditor.cpp" />
     <ClCompile Include="Internal\MldSha256.cpp" />
     <ClCompile Include="Analysis\MldGvrFormatInventory.cpp">
       <Filter>Analysis</Filter>

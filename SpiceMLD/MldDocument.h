@@ -39,6 +39,14 @@ struct MldOpaquePayload {
     bool operator==(const MldOpaquePayload&) const = default;
 };
 
+// Nonempty lists are always present. These flags preserve the distinction
+// between a null pointer and a counted list containing zero elements.
+struct MldEntryListPresence {
+    bool groundLinks{}, parameterList2{}, functionParameters{};
+    bool objectSlots{}, groundSlots{}, motionSlots{};
+    bool operator==(const MldEntryListPresence&) const = default;
+};
+
 struct MldEntry {
     MldEntryId id{};
     std::uint32_t entryId{ 0U };
@@ -52,6 +60,7 @@ struct MldEntry {
     std::vector<std::optional<MldGroundId>> groundSlots{};
     std::vector<std::optional<MldMotionId>> motionSlots{};
     std::optional<MldTextureListId> textureList{};
+    MldEntryListPresence presentEmptyLists{};
 };
 
 using MldObjectPayload = std::variant<std::shared_ptr<const modeling::ModelDocument>, MldOpaquePayload>;
@@ -148,6 +157,9 @@ struct MldTexture {
     std::uint16_t height{ 0U };
     bool decoded{ false };
     std::vector<std::uint8_t> rgba8{};
+    std::array<std::uint32_t, 2U> nativeRecordWords{};
+    std::vector<std::uint8_t> alignmentPrefixBytes{};
+    std::vector<std::uint8_t> trailingBlockBytes{};
 };
 
 struct MldTextureArchive {
@@ -171,6 +183,7 @@ private:
     std::shared_ptr<const std::uint8_t> token_{};
     friend class MldDocumentImporter;
     friend class MldMotionListProjector;
+    friend class MldDocumentValidator;
 };
 
 struct MldDocument {
@@ -194,6 +207,13 @@ struct MldDocument {
     [[nodiscard]] MldTextureArchiveId allocateTextureArchiveId() const noexcept;
     [[nodiscard]] MldOpaqueMemberId allocateOpaqueMemberId() const noexcept;
     [[nodiscard]] bool hasOpaqueContent() const noexcept;
+
+private:
+    // Retired identities must not acquire another imported resource's evidence.
+    std::array<std::uint64_t, 9U> retainedIds_{};
+    void retainIds() noexcept;
+    friend class MldDocumentImporter;
+    friend class MldContainerEditor;
 };
 
 } // namespace spice::mld

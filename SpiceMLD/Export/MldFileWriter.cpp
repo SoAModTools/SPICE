@@ -1,4 +1,5 @@
 #include "MldFileWriter.h"
+#include "../Internal/MldResourceEncoding.h"
 
 #include "../Model/MldGroundEditing.h"
 #include "../../Compression/Aklz.h"
@@ -514,6 +515,21 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
 }
 
 } // namespace
+
+namespace detail {
+std::optional<std::vector<std::uint8_t>> encodeGround(const model::MldGroundResource& resource,
+    const Endian endian, std::string& reason) {
+    if (resource.grnd) return buildGrnd(*resource.grnd, endian, reason);
+    if (resource.gobj) return buildGobj(*resource.gobj, endian, reason);
+    reason = "Ground content has no supported semantic encoding.";
+    return std::nullopt;
+}
+
+std::vector<std::uint8_t> encodeTextureArchive(const model::MldTextureArchive& archive,
+    const Endian endian, const std::size_t address) {
+    return buildTextureArchive(archive, endian, address);
+}
+} // namespace detail
 
 bool MldWriteResult::ok() const noexcept {
     return std::none_of(diagnostics.begin(), diagnostics.end(), [](const auto& diagnostic) {
