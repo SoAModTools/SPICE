@@ -71,6 +71,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;_LIB;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
@@ -83,6 +84,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
@@ -96,6 +98,13 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="SpiceStd.h" />
+    <ClInclude Include="StdAdditionalPayloads.inc" />
+    <ClInclude Include="StdReleaseProfile.h" />
+    <ClInclude Include="StdCommandCatalog.inc" />
+    <ClInclude Include="Internal\StdStructuredCodecs.h" />
+    <ClInclude Include="Internal\StdStructuredPartitions.h" />
+    <ClInclude Include="Internal\StdStructuredCodecSupport.h" />
+
     <ClInclude Include="StdDocument.h" />
     <ClInclude Include="StdDocumentImporter.h" />
     <ClInclude Include="StdType53Projection.h" />
@@ -108,6 +117,14 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="SpiceStd.cpp" />
+    <ClCompile Include="Internal\StdStructuredCodecs.cpp" />
+    <ClCompile Include="Internal\StdStructuredCodecs1.cpp" />
+    <ClCompile Include="Internal\StdStructuredCodecs2.cpp" />
+    <ClCompile Include="Internal\StdStructuredCodecs3.cpp" />
+    <ClCompile Include="Internal\StdStructuredCodecs4.cpp" />
+    <ClCompile Include="Internal\StdStructuredCodecs5.cpp" />
+    <ClCompile Include="Internal\StdStructuredCodecs6.cpp" />
+
     <ClCompile Include="StdDocument.cpp" />
     <ClCompile Include="StdDocumentImporter.cpp" />
     <ClCompile Include="StdType53Projection.cpp" />

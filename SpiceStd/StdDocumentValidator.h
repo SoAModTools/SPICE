@@ -9,6 +9,7 @@ enum class StdPlatform { Dreamcast, GameCube };
 struct StdWriteTarget {
     StdPlatform platform{ StdPlatform::GameCube };
     StdCompression compression{ StdCompression::Aklz };
+    std::optional<StdReleaseProfile> releaseProfile{};
 };
 
 enum class StdWriteReadiness { Invalid, Ready };

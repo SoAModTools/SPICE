@@ -1,4 +1,5 @@
 #include "StdDocument.h"
+#include "Internal/StdStructuredCodecs.h"
 
 #include <algorithm>
 #include <array>
@@ -15,25 +16,12 @@ Id allocateId(const Range& values, GetId getId) noexcept {
     return Id{ next };
 }
 
+constexpr bool codecLegacy = true, codecStructured = true, codecOpaque = false, codecMarker = false;
 constexpr std::array kCommandDescriptors{
-    StdCommandDescriptor{ StdCommandKind::Sparc, kStdSparcCombinedType, "SPARC", kStdSparcPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::PutModel, kStdPutModelCombinedType, "PUTMODEL", kStdPutModelPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::SetCommand, kStdSetCommandCombinedType, "SET COMMAND", kStdSetCommandPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::MotionPause, kStdMotionPauseCombinedType, "MOTION PAUSE", kStdMotionPausePayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::CollisionBox, kStdCollisionBoxCombinedType, "COLISION BOX", kStdCollisionBoxPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::MoveModel, kStdMoveModelCombinedType, "MOVE MODEL", kStdMoveModelPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::HitWeapon, kStdHitWeaponCombinedType, "HIT WEAPON", kStdHitWeaponPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::PointLight, kStdPointLightCombinedType, "POINT LIGHT", kStdPointLightPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::SystemCamera, kStdSystemCameraCombinedType, "SYSTEM CAMERA", kStdSystemCameraPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::EffectWait, kStdEffectWaitCombinedType, "EFFECT WAIT", kStdEffectWaitPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::SeRequest, kStdSeRequestCombinedType, "SE REQUEST", kStdSeRequestPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::FaceChange, kStdFaceChangeCombinedType, "FACECHANGE", kStdFaceChangePayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::IconControl, kStdIconControlCombinedType, "ICON CONTROLL", kStdIconControlPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::StreamSet, kStdStreamSetCombinedType, "STREAM SET", kStdStreamSetPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::Tokushutaiki, kStdTokushutaikiCombinedType, "TOKUSHUTAIKI", kStdTokushutaikiPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::SetPause, kStdSetPauseCombinedType, "SET PAUSE", kStdSetPausePayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::ReviveStop, kStdReviveStopCombinedType, "REVIVE STOP", kStdReviveStopPayloadSize, true },
-    StdCommandDescriptor{ StdCommandKind::CallEffect, kStdCallEffectCombinedType, "CALL EFFECT", kStdCallEffectPayloadSize, true },
+#define STD_COMMAND(symbol, key, name, size, type, codecClass, canonical) \
+    StdCommandDescriptor{StdCommandKind::symbol, key, name, size, codec##codecClass, canonical},
+#include "StdCommandCatalog.inc"
+#undef STD_COMMAND
 };
 
 } // namespace
@@ -100,7 +88,14 @@ StdOpaqueFragmentId StdDocument::allocateOpaqueFragmentId() const noexcept {
 }
 
 bool StdEntryPayload::hasPreservationOnlySpans() const noexcept {
-    return std::holds_alternative<StdFaceChangePayload>(content)
+    if (const auto info = detail::structuredPayloadInfo(content)) return info->preservationOnly;
+    return std::holds_alternative<StdSparcPayload>(content)
+        || std::holds_alternative<StdPutModelPayload>(content)
+        || std::holds_alternative<StdMotionPausePayload>(content)
+        || std::holds_alternative<StdMoveModelPayload>(content)
+        || std::holds_alternative<StdHitWeaponPayload>(content)
+        || std::holds_alternative<StdPointLightPayload>(content)
+        || std::holds_alternative<StdFaceChangePayload>(content)
         || std::holds_alternative<StdIconControlPayload>(content)
         || std::holds_alternative<StdStreamSetPayload>(content)
         || std::holds_alternative<StdTokushutaikiPayload>(content)
@@ -118,6 +113,8 @@ bool StdDocument::hasOpaqueContent() const noexcept {
         return std::holds_alternative<StdOpaquePayload>(payload.content) || payload.hasPreservationOnlySpans();
     });
 }
+
+std::span<const StdCommandDescriptor> stdCommandCatalog() noexcept { return kCommandDescriptors; }
 
 const StdCommandDescriptor* findStdCommandDescriptor(const std::uint32_t combinedType) noexcept {
     const auto found = std::find_if(kCommandDescriptors.begin(), kCommandDescriptors.end(),

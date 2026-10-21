@@ -62,4 +62,7 @@
   <ItemGroup>
     <ClCompile Include="test_mld_contracts.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="test_std_complete.cpp" />
+  </ItemGroup>
 </Project>

@@ -1,4 +1,5 @@
 #include "StdJsonExporter.h"
+#include "Internal/StdStructuredCodecs.h"
 
 #include <cmath>
 #include <iomanip>
@@ -106,7 +107,10 @@ void writeIds(std::ostringstream& out, const std::vector<Id>& ids) {
 }
 
 void writeReceipt(std::ostringstream& out, const StdImportReceipt& receipt) {
-    out << "{\"path\":";
+    out << "{\"releaseProfile\":";
+    if (receipt.releaseProfile) out << '"' << toString(*receipt.releaseProfile) << '"';
+    else out << "null";
+    out << ",\"path\":";
     if (receipt.path.has_value()) out << '"' << jsonEscape(receipt.path->string()) << '"';
     else out << "null";
     out << ",\"sourceSha256\":\"" << bytesHex(receipt.sourceSha256)
@@ -145,6 +149,7 @@ void writePrefix(std::ostringstream& out, const StdHandledPayloadPrefix& value) 
 }
 
 void writePayload(std::ostringstream& out, const StdEntryPayloadContent& content) {
+    if (detail::writeStructuredPayloadJson(out,content)) return;
     std::visit([&](const auto& value) {
         using Payload = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<Payload, StdOpaquePayload>) {
@@ -156,11 +161,11 @@ void writePayload(std::ostringstream& out, const StdEntryPayloadContent& content
             if (const auto filename = value.formattedMldFilename()) out << '"' << *filename << '"';
             else out << "null";
             out
-                << ",\"setupWord0\":" << value.setupWord0 << ",\"setupWord1\":" << value.setupWord1
+                << ",\"preserved0cHex\":\"" << bytesHex(value.preserved0c) << '"'
                 << ",\"childMetadataRaw\":" << value.childMetadataRaw
                 << ",\"sparcDelayTicks\":" << value.sparcDelayTicks
                 << ",\"effectLifetimeTicks\":" << value.effectLifetimeTicks
-                << ",\"durationOrActivationCount\":" << value.durationOrActivationCount
+                << ",\"anchorParameterRaw\":" << value.anchorParameterRaw
                 << ",\"childParameterS16\":" << value.childParameterS16
                 << ",\"positionOrOffset\":";
             writeFloatArray(out, value.positionOrOffset); out << ",\"velocityVector\":";
@@ -171,14 +176,14 @@ void writePayload(std::ostringstream& out, const StdEntryPayloadContent& content
             out << ",\"childParameters40\":"; writeFloatArray(out, value.childParameters40);
             out << ",\"vectorMultipliers\":"; writeFloatArray(out, value.vectorMultipliers);
             out << ",\"secondaryVector\":"; writeFloatArray(out, value.secondaryVector);
-            out << ",\"choices\":[";
-            for (std::size_t index = 0U; index < value.choices.size(); ++index) {
+            out << ",\"selectorSequence\":[";
+            for (std::size_t index = 0U; index < value.selectorSequence.size(); ++index) {
                 if (index != 0U) out << ',';
-                out << "{\"value\":" << value.choices[index].value
-                    << ",\"weight\":" << value.choices[index].weight << '}';
+                out << "{\"selectorValue\":" << value.selectorSequence[index].selectorValue
+                    << ",\"durationTicks\":" << value.selectorSequence[index].durationTicks << '}';
             }
-            out << "],\"choiceFirstRaw\":" << value.choiceFirstRaw
-                << ",\"choiceLastRaw\":" << value.choiceLastRaw << '}';
+            out << "],\"sequenceFirstRaw\":" << value.sequenceFirstRaw
+                << ",\"sequenceLastRaw\":" << value.sequenceLastRaw << '}';
         } else if constexpr (std::is_same_v<Payload, StdFaceChangePayload>) {
             out << "{\"kind\":\"faceChange\","; writePrefix(out, value.common);
             out << ",\"optionalResourceKey\":" << value.optionalResourceKey;
@@ -555,7 +560,7 @@ void writeDocument(std::ostringstream& out, const StdDocument& document) {
 
 std::string StdJsonExporter::toJson(const StdDocumentImportResult& imported) const {
     std::ostringstream out;
-    out << "{\n  \"schema\": \"spice_std_json_export\",\n  \"schemaVersion\": 7,\n  \"ok\": "
+    out << "{\n  \"schema\": \"spice_std_json_export\",\n  \"schemaVersion\": 8,\n  \"ok\": "
         << (imported.ok() ? "true" : "false")
         << ",\n  \"receipt\": ";
     writeReceipt(out, imported.receipt);
@@ -570,7 +575,7 @@ std::string StdJsonExporter::toJson(const StdDocumentImportResult& imported) con
 
 std::string StdJsonExporter::toJson(const StdDocument& document) const {
     std::ostringstream out;
-    out << "{\n  \"schema\": \"spice_std_json_export\",\n  \"schemaVersion\": 7,\n  \"document\": ";
+    out << "{\n  \"schema\": \"spice_std_json_export\",\n  \"schemaVersion\": 8,\n  \"document\": ";
     writeDocument(out, document);
     out << "\n}\n";
     return out.str();

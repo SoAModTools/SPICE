@@ -13,6 +13,7 @@ struct StdProjectionEvidence {
     std::uint64_t sourceSize{}, decodedSize{};
     spice::root::Endian endian{};
     StdCompression compression{};
+    std::optional<StdReleaseProfile> releaseProfile{};
     StdByteOrderSelection byteOrderSelection{};
     std::vector<std::uint64_t> payloadOffsets{};
     std::vector<StdEntryPayloadId> preservationPayloadIds{};

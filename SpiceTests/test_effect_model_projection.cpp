@@ -166,7 +166,7 @@ TEST(StdType53Projection, RejectsMissingMalformedUnqualifiedAndStaleInputs) {
     EXPECT_EQ(project(doc, imported.receipt), StdType53ProjectionStatus::ReceiptMismatch);
     doc = *imported.document;
     auto& table = std::get<StdEntryTableContent>(doc.content);
-    std::get<StdOpaquePayload>(table.payloads[0].content).bytes.back() ^= 1;
+    std::get<StdPutModelMinusPayload>(table.payloads[0].content).preserved8e.bytes.back() ^= 1;
     EXPECT_EQ(project(doc, imported.receipt), StdType53ProjectionStatus::SourceChanged);
     table.payloads.push_back(table.payloads[0]);
     EXPECT_EQ(project(doc, imported.receipt), StdType53ProjectionStatus::InvalidIdentity);
@@ -183,9 +183,7 @@ TEST(StdType53Projection, RejectsMissingMalformedUnqualifiedAndStaleInputs) {
         StdType53ProjectionStatus::MissingRecord);
     for (auto size : {0U, 0x8fU, 0x91U}) {
         const auto malformed = StdDocumentImporter::importBytes(type53Bytes(Endian::Big, size));
-        ASSERT_TRUE(malformed.ok());
-        EXPECT_EQ(project(*malformed.document, malformed.receipt), size ? StdType53ProjectionStatus::MalformedPayload
-            : StdType53ProjectionStatus::MissingPayload);
+        EXPECT_FALSE(malformed.ok()); // The full codec now enforces type53's loader extent at import.
     }
     auto sentinel = type53Bytes(Endian::Big);
     EndianSpanWriter(sentinel, Endian::Big).write_u32_at(0x38, 9999999);

@@ -1,24 +1,13 @@
 # STD File Progress
 
-## Current Support
+`SpiceStd` imports native STD into an editable `StdDocument`, keeps source provenance in a separate receipt, validates the document, and writes native raw or AKLZ output. Action-row documents, kind-4 entry tables, payload relocation, negative-location container terminators, and preservation of gaps and trailers are supported.
 
-**Capability:** Import, in-memory editing, validation, and whole-file writing are supported, subject to receipt and same-byte-order requirements for preservation-only opaque content.
+The central command catalog contains all 112 researched descriptors. Of these, 110 have fixed loader extents: 106 keys use 104 distinct structured payload shapes, including two aliases; four null/stub handlers retain their fixed-size opaque payloads. Two END CODE descriptors have no fixed payload extent and remain distinct from the container terminator. Unknown keys still retain bounded opaque payloads. See [the complete command inventory](StdFileRecords.md).
 
-`SpiceStd` provides the canonical pipeline `STD bytes -> StdDocument + receipt -> validation -> target bytes`. It recognizes action-row documents and kind-4 entry tables, including terminator-only entry tables. Import accepts raw or AKLZ input in either byte order, auto-detects byte order from decoded structure, and supports an authoritative caller override.
+Structured coverage means established source fields are exposed, not that every byte has a complete behavioral interpretation. Every physical array slot, inactive entry, signed value, unknown flag bit, and f32 bit pattern remains represented. Unresolved spans remain explicit preserved bytes. Payloads containing those spans require their original native import receipt and source byte order, even if the spans contain zeros. Their source release profile cannot be changed. These restrictions also apply to the older SPARC, PUTMODEL, MOTION PAUSE, MOVE MODEL, HIT WEAPON, and POINT LIGHT shapes whose raw spans remain unresolved.
 
-The editable document contains semantic and layout state only. Source path, hashes, sizes, compression, detected byte order, and opaque-preservation evidence live in the separate import receipt. Writers accept independent platform and compression choices, supporting raw and AKLZ output for both Dreamcast and GameCube byte orders.
+An optional caller-supplied `StdReleaseProfile` identifies one of the six researched retail releases or the original DC EU debug executable. It is receipt context rather than document locale. No region is inferred from endianness or AKLZ. Profile-sensitive byte/halfword fields decode only under a qualified explicit profile; otherwise the physical pair remains preserved. See [structured payload contracts and migration](StdStructuredPayloads.md).
 
-Entry-table output derives record counts, spans, payload sizes, and offsets after insertion, deletion, reordering, or payload resizing. Stable typed local IDs keep document references independent of vector position. Diagnostics expose stable codes, severity, text, and optional decoded offsets.
+Type53 now has the complete source payload `StdPutModelMinusPayload`. Its existing source projection still requires an unchanged native document, its original receipt, and an explicitly qualified model-reference profile. The accepted model key, flags, signed delay, and mesh ordinal mapping are unchanged. See [effect-model source semantics](EffectModelSourceSemantics.md).
 
-## Deliberate Limits
-
-Type53 (`0x00030053`) has a receipt-backed source projection for its model key,
-flags, signed delay, and qualified producer entry ordinal. The payload remains
-opaque for preservation. See [Effect-model source semantics](EffectModelSourceSemantics.md)
-for six-release scope, key decoding, provenance, and downstream binding requirements.
-
-Eighteen commands have dedicated structured payload variants. The eleven earlier codecs support target-byte-order writing under their established field rules. FACECHANGE, ICON CONTROLL, STREAM SET, TOKUSHUTAIKI, SET PAUSE, REVIVE STOP, and CALL EFFECT additionally expose their established fields while retaining explicit preservation-only spans. These seven partially decoded variants require their original import receipt and same-byte-order output, including after semantic edits or relocation. They are not unrestricted cross-platform codecs. See [Structured command payloads](StdStructuredPayloads.md).
-
-The eleven earlier codecs are a subset of the executable command universe, not a complete descriptor inventory. Genuinely unrecognized command payloads, payload-area gaps, and file trailers remain explicit preservation content and cannot cross byte order. Top-level opaque documents are preservation surfaces rather than semantic editing surfaces.
-
-`StdUsage` remains a source-oriented research utility, and the versioned JSON exporter remains a secondary interchange adapter rather than a version of `StdDocument`. Its schema name is `spice_std_json_export` and its independent numeric `schemaVersion` is 7. Version 7 exposes the seven additional structured variants instead of opaque payload hex. Version 6 introduced the corrected [SPARC source layout](SparcSourceLayout.md). Cross-file links to MLD, combatants, actions, or other systems are consumer-owned. Additional payload semantics await evidence and consumer feedback before the mutable contract is considered for freezing.
+JSON export uses `spice_std_json_export` schema version 8. Consumers must rebuild for the expanded variant and SPARC API correction and re-export native sources. Source field coverage is substantially complete at the current evidence level; runtime equivalence, unresolved span semantics, arbitrary platform conversion, and locale/resource adaptation remain separate work. SPICE does not evaluate native callbacks, follow external resources, or normalize authored runtime inputs.

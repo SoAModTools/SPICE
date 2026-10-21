@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <span>
 #include <vector>
 
 namespace spice::stdfile {
@@ -112,21 +113,20 @@ struct StdHandledPayloadPrefix {
     bool operator==(const StdHandledPayloadPrefix&) const = default;
 };
 
-struct StdSparcChoice {
-    std::int16_t value{ 0 };
-    std::int16_t weight{ 0 };
-    bool operator==(const StdSparcChoice&) const = default;
+struct StdSparcSequenceEntry {
+    std::int16_t selectorValue{ 0 };
+    std::int16_t durationTicks{ 0 };
+    bool operator==(const StdSparcSequenceEntry&) const = default;
 };
 
 struct StdSparcPayload {
     StdHandledPayloadPrefix common{};
     std::uint32_t mldFilenameKey{ 0U };
-    std::int16_t setupWord0{ 0 };
-    std::int16_t setupWord1{ 0 };
+    std::array<std::uint8_t,4U> preserved0c{}; // Transport only; not qualified numeric operands.
     std::uint32_t childMetadataRaw{ 0U };
     std::int16_t sparcDelayTicks{ 0 }; // +0x14
     std::int16_t effectLifetimeTicks{ 0 }; // +0x16
-    std::int16_t durationOrActivationCount{ 0 };
+    std::int16_t anchorParameterRaw{ 0 };
     std::int16_t childParameterS16{ 0 };
     std::array<StdFloat32, 3U> positionOrOffset{}; // +0x1c, no preceding padding
     std::array<StdFloat32, 3U> velocityVector{};
@@ -138,9 +138,9 @@ struct StdSparcPayload {
     std::array<StdFloat32, 2U> childParameters40{};
     std::array<StdFloat32, 3U> vectorMultipliers{};
     std::array<StdFloat32, 3U> secondaryVector{};
-    std::array<StdSparcChoice, 64U> choices{}; // +0x60..+0x15f
-    std::int16_t choiceFirstRaw{ 0 }; // +0x160, copied separately from the table
-    std::int16_t choiceLastRaw{ 0 }; // +0x162; no runtime range policy imposed here
+    std::array<StdSparcSequenceEntry, 64U> selectorSequence{}; // +0x60..+0x15f
+    std::int16_t sequenceFirstRaw{ 0 }; // +0x160, copied separately from the table
+    std::int16_t sequenceLastRaw{ 0 }; // +0x162; no runtime range policy imposed here
 
     [[nodiscard]] std::optional<std::string> formattedMldFilename() const;
     bool operator==(const StdSparcPayload&) const = default;
@@ -568,6 +568,8 @@ struct StdCallEffectPayload {
     bool operator==(const StdCallEffectPayload&) const = default;
 };
 
+#include "StdAdditionalPayloads.inc"
+
 struct StdOpaquePayload {
     std::vector<std::uint8_t> bytes{};
     bool operator==(const StdOpaquePayload&) const = default;
@@ -592,6 +594,92 @@ using StdEntryPayloadContent = std::variant<
     StdSetPausePayload,
     StdReviveStopPayload,
     StdCallEffectPayload,
+    StdUpsmokePayload,
+    StdUpcirclePayload,
+    StdUpcircleexPayload,
+    StdPutmodelExPayload,
+    StdPutitemPayload,
+    StdUpsmokeExPayload,
+    StdPolybordPayload,
+    StdStageFadePayload,
+    StdWeaponContPayload,
+    StdFadeModelPayload,
+    StdTargetModelPayload,
+    StdTargetSprPayload,
+    StdCharaColorPayload,
+    StdPolywallPayload,
+    StdTexchangePayload,
+    StdPutCopyModelPayload,
+    StdSmokePayload,
+    StdTexscreenPayload,
+    StdThunderPayload,
+    StdStageLightPayload,
+    StdMotionCameraPayload,
+    StdCharaFadePayload,
+    StdRanbuHaichiPayload,
+    StdStageColorPayload,
+    StdAllhitPayload,
+    StdDraqmaHandPayload,
+    StdCharaBreakPayload,
+    StdCharashadowPayload,
+    StdRangehitPayload,
+    StdPauseRangePayload,
+    StdCharaPressPayload,
+    StdModelBindPayload,
+    StdUpsmokeSpPayload,
+    StdScreenshotPayload,
+    StdConeColisionPayload,
+    StdParticleSprPayload,
+    StdZoomScreenPayload,
+    StdDebugFramePayload,
+    StdRangeFadePayload,
+    StdOffsetMovePayload,
+    StdTexscreenexPayload,
+    StdMagicHaichiPayload,
+    StdDragonmovePayload,
+    StdCameraEffectPayload,
+    StdMotionBindPayload,
+    StdMotionPause2Payload,
+    StdScreenBullerPayload,
+    StdTexcopymodelPayload,
+    StdEnvtexfadePayload,
+    StdMotionBindPlusPayload,
+    StdCharaUvPayload,
+    StdPutmodelSpPayload,
+    StdCallCharaPayload,
+    StdUpsmokeDxPayload,
+    StdGattaiHaichiPayload,
+    StdPartsSwitchPayload,
+    StdCrewWazaPayload,
+    StdMagicHaichi2Payload,
+    StdSetPauseExPayload,
+    StdStageLight2Payload,
+    StdDuplimotionPayload,
+    StdPutModelMinusPayload,
+    StdHighShadowPayload,
+    StdPulPackPayload,
+    StdScreenEffPayload,
+    StdExtCharaPayload,
+    StdSysCamera2Payload,
+    StdAllFadeOutPayload,
+    StdSetPosFpPayload,
+    StdBoundFpPayload,
+    StdSetAng1FpPayload,
+    StdSetAng2FpPayload,
+    StdInitPosFpPayload,
+    StdPubAngFpPayload,
+    StdAttackFpPayload,
+    StdDropFpPayload,
+    StdFloatFpPayload,
+    StdWaitFpPayload,
+    StdDamageFpPayload,
+    StdMotPlayFpPayload,
+    StdInitDirFpPayload,
+    StdMovingFarAtcFpPayload,
+    StdFadeFpPayload,
+    StdPartsBreakFpPayload,
+    StdDiePatternFpPayload,
+    StdNomdamageFpPayload,
     StdOpaquePayload>;
 
 struct StdEntryPayload {
@@ -679,24 +767,9 @@ struct StdDocument {
 };
 
 enum class StdCommandKind {
-    Sparc,
-    PutModel,
-    SetCommand,
-    MotionPause,
-    CollisionBox,
-    MoveModel,
-    HitWeapon,
-    PointLight,
-    SystemCamera,
-    EffectWait,
-    SeRequest,
-    FaceChange,
-    IconControl,
-    StreamSet,
-    Tokushutaiki,
-    SetPause,
-    ReviveStop,
-    CallEffect,
+#define STD_COMMAND(symbol, key, name, size, type, codec, canonical) symbol,
+#include "StdCommandCatalog.inc"
+#undef STD_COMMAND
 };
 
 struct StdCommandDescriptor {
@@ -705,8 +778,11 @@ struct StdCommandDescriptor {
     std::string_view binaryName{};
     std::uint32_t loaderPayloadSize{ 0U };
     bool hasTypedPayloadCodec{ false };
+    std::uint32_t canonicalKey{};
+    [[nodiscard]] bool hasFixedPayloadSize() const noexcept { return loaderPayloadSize != 0U; }
 };
 
+[[nodiscard]] std::span<const StdCommandDescriptor> stdCommandCatalog() noexcept;
 [[nodiscard]] const StdCommandDescriptor* findStdCommandDescriptor(std::uint32_t combinedType) noexcept;
 [[nodiscard]] const StdEntryPayload* findEntryPayload(
     const StdEntryTableContent& table, StdEntryPayloadId id) noexcept;
@@ -717,43 +793,10 @@ struct StdCommandDescriptor {
 [[nodiscard]] StdOpaqueFragment* findOpaqueFragment(
     StdEntryTableContent& table, StdOpaqueFragmentId id) noexcept;
 
-inline constexpr std::uint32_t kStdSparcCombinedType = 0x00030002U;
-inline constexpr std::uint32_t kStdPutModelCombinedType = 0x00030003U;
-inline constexpr std::uint32_t kStdSetCommandCombinedType = 0x00030004U;
-inline constexpr std::uint32_t kStdMotionPauseCombinedType = 0x0003000aU;
-inline constexpr std::uint32_t kStdCollisionBoxCombinedType = 0x0003000bU;
-inline constexpr std::uint32_t kStdMoveModelCombinedType = 0x0003000cU;
-inline constexpr std::uint32_t kStdHitWeaponCombinedType = 0x0003000dU;
-inline constexpr std::uint32_t kStdPointLightCombinedType = 0x0003001dU;
-inline constexpr std::uint32_t kStdSystemCameraCombinedType = 0x0003002aU;
-inline constexpr std::uint32_t kStdEffectWaitCombinedType = 0x00030032U;
-inline constexpr std::uint32_t kStdSeRequestCombinedType = 0x00030036U;
-
-inline constexpr std::uint32_t kStdSparcPayloadSize = 0x164U;
-inline constexpr std::uint32_t kStdPutModelPayloadSize = 0x194U;
-inline constexpr std::uint32_t kStdSetCommandPayloadSize = 0x1cU;
-inline constexpr std::uint32_t kStdMotionPausePayloadSize = 0x18U;
-inline constexpr std::uint32_t kStdCollisionBoxPayloadSize = 0x38U;
-inline constexpr std::uint32_t kStdMoveModelPayloadSize = 0x1a0U;
-inline constexpr std::uint32_t kStdHitWeaponPayloadSize = 0x174U;
-inline constexpr std::uint32_t kStdPointLightPayloadSize = 0x70U;
-inline constexpr std::uint32_t kStdSystemCameraPayloadSize = 0x24U;
-inline constexpr std::uint32_t kStdEffectWaitPayloadSize = 0x14U;
-inline constexpr std::uint32_t kStdSeRequestPayloadSize = 0x2cU;
-
-inline constexpr std::uint32_t kStdFaceChangeCombinedType = 0x0003000eU;
-inline constexpr std::uint32_t kStdFaceChangePayloadSize = 0x11cU;
-inline constexpr std::uint32_t kStdIconControlCombinedType = 0x0003002eU;
-inline constexpr std::uint32_t kStdIconControlPayloadSize = 0x20U;
-inline constexpr std::uint32_t kStdStreamSetCombinedType = 0x0003003bU;
-inline constexpr std::uint32_t kStdStreamSetPayloadSize = 0x24U;
-inline constexpr std::uint32_t kStdTokushutaikiCombinedType = 0x0003003dU;
-inline constexpr std::uint32_t kStdTokushutaikiPayloadSize = 0x18U;
-inline constexpr std::uint32_t kStdSetPauseCombinedType = 0x00030027U;
-inline constexpr std::uint32_t kStdSetPausePayloadSize = 0x3cU;
-inline constexpr std::uint32_t kStdReviveStopCombinedType = 0x0003005aU;
-inline constexpr std::uint32_t kStdReviveStopPayloadSize = 0x18U;
-inline constexpr std::uint32_t kStdCallEffectCombinedType = 0x00030024U;
-inline constexpr std::uint32_t kStdCallEffectPayloadSize = 0x20U;
+#define STD_COMMAND(symbol, key, name, size, type, codec, canonical) \
+    inline constexpr std::uint32_t kStd##symbol##CombinedType = key; \
+    inline constexpr std::uint32_t kStd##symbol##PayloadSize = size;
+#include "StdCommandCatalog.inc"
+#undef STD_COMMAND
 
 } // namespace spice::stdfile

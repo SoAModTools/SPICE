@@ -29,15 +29,11 @@ Combined type `0x00030053` has a `0x90`-byte payload. The projection exposes:
 
 `meshOrdinal` is explicitly zero for this producer on the six qualified releases.
 It is a statically qualified builder argument, not a serialized field or a digit
-extracted from the key. No other type53 bytes receive new meanings.
+extracted from the key. Other structured fields do not expand this source-reference projection.
 
-The payload remains `StdOpaquePayload` in `StdDocument`. This additive projection
-does not introduce a mutable payload variant, change command descriptors, or
-conflate type53 with ordinary `StdPutModelPayload` (`0x00030003`, size `0x194`).
-The existing writer preserves the complete payload at its native byte order and
-rejects cross-endian opaque output. SPARC, ordinary PUTMODEL, MOVE MODEL, and
-action-row semantics are unchanged. STD JSON export remains schema version 5,
-with type53 bytes represented as opaque content.
+The full payload is now `StdPutModelMinusPayload` in `StdDocument`, separate from ordinary `StdPutModelPayload` (`0x00030003`, size `0x194`). It exposes all established source fields and explicit preserved spans; editing and native writing follow the [structured payload contracts](StdStructuredPayloads.md). STD JSON schema 8 exports those fields. This source projection still exposes only the qualified reference subset above and still requires an unchanged native source. Malformed type53 loader extents are rejected at import.
+
+An optional explicit `StdImportReceipt::releaseProfile` must agree with the model-reference profile. The original DC EU debug source profile has no qualified model-reference projection here; it does not acquire one through its byte order.
 
 Projection failures distinguish unsupported profile/document/command, missing
 record/payload, malformed payload, invalid IDs, missing/mismatched receipt,

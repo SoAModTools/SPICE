@@ -32,7 +32,7 @@ Bytes after the declared span are retained as a separate optional file trailer. 
 
 ## Typed Commands
 
-The binary command table identifies eleven stable command names:
+The following earlier codecs are part of the [complete 112-descriptor catalog](StdFileRecords.md):
 
 | Combined type | Binary name | Loader size | Complete semantic codec |
 | --- | --- | ---: | ---: |
@@ -48,13 +48,13 @@ The binary command table identifies eleven stable command names:
 | 0x00030032 | EFFECT WAIT | 0x14 | Yes |
 | 0x00030036 | SE REQUEST | 0x2C | Yes |
 
-Loader extent and SPICE codec coverage are separate facts. Every recognized command has a fixed size used by the game loader. A missing or differently sized recognized payload is malformed. The eleven commands above use dedicated typed variants. Seven additional [partially decoded structured commands](StdStructuredPayloads.md) retain receipt-bound, same-byte-order spans. Genuinely unrecognized commands retain bounded opaque payloads and remain receipt-bound and same-byte-order only.
+Loader extent and SPICE codec coverage are separate facts. 110 researched keys have fixed sizes used by the game loader; two END CODE descriptors have no fixed extent. A missing or differently sized recognized payload is malformed. 106 keys use structured payloads, with two physical aliases and four fixed-size opaque null/stub handlers. [Partially decoded structured commands](StdStructuredPayloads.md) retain receipt-bound, same-byte-order and same-profile spans. Genuinely unrecognized commands retain bounded opaque payloads and remain receipt-bound and same-byte-order only.
 
-SPARC exposes its scalar and vector region through +0x5F. Its +0x08 word is a decimal-packed MLD filename key, and a formatting helper returns the intrinsic E-family or M-family filename when representable. Asset existence is intentionally consumer-owned. The fixed region from +0x60 through +0x15F is 64 signed `{ value, weight }` choices; the separate signed fields at +0x160/+0x162 are retained as `choiceFirstRaw`/`choiceLastRaw`. Every physical slot remains editable and serializable. SPARC is relocatable, endian-portable, and does not require a receipt. See [SPARC source layout](SparcSourceLayout.md) for the corrected offsets, API changes, and qualification limits.
+SPARC exposes its scalar and vector region through +0x5F. Its +0x08 word is a decimal-packed MLD filename key, and a formatting helper returns the intrinsic E-family or M-family filename when representable. Asset existence is intentionally consumer-owned. The fixed region from +0x60 through +0x15F is 64 signed `{ selectorValue, durationTicks }` entries; the separate signed fields at +0x160/+0x162 are retained as `sequenceFirstRaw`/`sequenceLastRaw`. Every physical slot remains editable and serializable. SPARC is relocatable within its original receipt, byte order, and source profile context; `+0x0C` remains raw. See [SPARC source layout](SparcSourceLayout.md) for the corrected offsets, API changes, and qualification limits.
 
 PUTMODEL, MOVE MODEL, and HIT WEAPON each own a fixed 64-entry deterministic model timeline of signed `{ modelIndex, durationTicks }` entries plus signed repeat indices. A zero duration ends the active prefix. An enabled repeat range is inclusive, requires `first < last`, and must remain within the physical 64-entry table. Every entry after the active prefix remains part of the editable document and is always serialized.
 
-PUTMODEL and MOVE MODEL expose their encoded MLD resource identities without resolving external files. Their model flags, frame windows, transforms, scale changes, texture selectors, motion-frame deltas, and model timelines are typed and endian-portable. MOVE MODEL additionally exposes its condition flags and alternate-child parameters. Runtime normalization of invalid source frame windows is not written back into the document.
+PUTMODEL and MOVE MODEL expose their encoded MLD resource identities without resolving external files. Their model flags, frame windows, transforms, scale changes, texture selectors, motion-frame deltas, and model timelines are typed; unresolved spans still require the native receipt and byte order. MOVE MODEL additionally exposes its condition flags and alternate-child parameters. Runtime normalization of invalid source frame windows is not written back into the document.
 
 MOVE MODEL condition bits `0x1000` and `0x8000` are structurally supported by the inspected reader but were absent from the surveyed corpus. They remain valid and representable; corpus absence does not produce a structural validation warning or an invented legality rule.
 

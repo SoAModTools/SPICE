@@ -1,6 +1,6 @@
 # Structured STD command payloads
 
-SpiceStd exposes seven additional commands through dedicated `StdEntryPayloadContent` variants. They represent established source fields and explicit byte spans whose authored schema remains unresolved. Native source parsing no longer requires consumers to decode opaque payload bytes for these commands.
+SpiceStd exposes 106 researched command keys through 104 dedicated `StdEntryPayloadContent` shapes. The complete inventory is in [STD file records](StdFileRecords.md). The seven control payloads detailed below remain part of that inventory. They represent established source fields and explicit byte spans whose authored schema remains unresolved. Native source parsing no longer requires consumers to decode opaque payload bytes for these commands.
 
 | Combined type | Binary name | Size | Variant |
 | --- | --- | --- | --- |
@@ -48,11 +48,29 @@ Conditional native negative repeat indices can read the twelve-byte pre-table sp
 
 ## Writing and preservation
 
-All seven variants currently report `StdEntryPayload::hasPreservationOnlySpans() == true`. `StdDocument::hasOpaqueContent()` includes these spans even though the payload is structured. Writing requires the native document's original import receipt and the same source byte order. Ordinary document and receipt copies remain usable; a default receipt, an independent import of identical bytes, changed source metadata, or a fabricated payload ID cannot certify those spans. These checks apply even if the preserved arrays happen to contain zeros.
+All seven variants detailed above report `StdEntryPayload::hasPreservationOnlySpans() == true`. `StdDocument::hasOpaqueContent()` includes these spans even though the payload is structured. Writing requires the native document's original import receipt, the same source byte order, and the same source release profile. Ordinary document and receipt copies remain usable; a default receipt, an independent import of identical bytes, changed source metadata, or a fabricated payload ID cannot certify those spans. These checks apply even if the preserved arrays happen to contain zeros.
 
 Known fields and preserved bytes can be edited within the imported document. Writing rebuilds offsets and record layout and can relocate a payload or change raw/AKLZ storage while retaining its unresolved bytes. No source-structure proof allows arbitrary cross-endian rewriting of these spans yet, so a different target byte order is rejected. Removing all preservation-only content can restore the existing receipt-free writing rules for the remaining fully encoded content. A constructed document containing these new partially decoded variants has no native preservation evidence and is not writable through this path.
 
-JSON export advances `spice_std_json_export` to schema version 7. New payloads use named kinds and fields plus `preserved...Hex` spans instead of whole opaque hex. This is an additive C++ variant change and a JSON representation change; rebuild consumers and re-export native sources. Other command variants retain their existing field representations. Type53 remains the separate receipt-backed source projection.
+JSON export uses `spice_std_json_export` schema version 8. These seven payloads retain named fields and `preserved...Hex` spans. The additional shapes expose named fields, nested f32 bit/value pairs, preserved byte objects (`bytesHex`), and explicit representation/value objects for conditional halfwords. Type53 is now structured; its original source projection remains available with unchanged provenance requirements.
+
+## Complete catalog and source profiles
+
+`stdCommandCatalog()` and `StdCommandCatalog.inc` provide command identity, fixed extent, canonical physical key, and codec coverage from one registry. SPARC MODEL (`0x00030046`) shares the SPARC physical payload; FP SAMPLE (`0x00050000`) shares SYSTEM CAMERA. Their encoded command keys remain unchanged. DAMAGE SET, FLAIREWING, MLDLINK SET, and MOTION LOAD are recognized fixed-size opaque null/stub payloads. END CODE (`0x0003005B` and `0x00050013`) has no fixed payload contract; positive descriptor records and the negative-location container terminator remain separate concepts.
+
+Set `StdImportOptions::releaseProfile` explicitly when the source release is known. Supported values are GameCubeUS/EU/JP, DreamcastUS/EU/JP, and DreamcastEUDebugOriginal. A conflicting byte-order override is rejected. `StdWriteTarget::releaseProfile` is optional; omission retains receipt context. Supplying a different profile does not adapt unresolved fields or their native callbacks.
+
+`StdProfiledHalfword` holds either a raw physical pair, a numeric u16/s16, or a byte with its preserved adjacent byte. UPSMOKE DX's `+0x40`, PUL PACK's `+0x24`, and EXT CHARA's `+0x20`/`+0x24` are GC halfwords versus DC bytes. PUTITEM and DRAQMA HAND cleanup flags at `+0x06` are numeric in the qualified six extended targets and preserved for DC JP; omitted profiles retain raw bytes. FP FADE's `+0x06` is numeric only for DC US/EU; other profiles retain the pair. Zero raw bytes do not imply a qualified numeric interpretation. Validation rejects variant representations that disagree with the explicit profile.
+
+The latest source contracts also expose PUTCOPYMODEL `+0x50` as bit-exact f32 and HIGH SHD's full fifteen-word mask at `+0x6C`. Conditional SH4 wide footprints in SYS CAMERA2 do not turn source operands into f64 fields; its unresolved tail stays preserved. FACECHANGE's conditional negative-index lookup does not establish an ordinary extra serialized table, so `+0x0C..+0x17` stays raw.
+
+## Schema 8 migration
+
+Rebuild all consumers of `StdEntryPayloadContent`; exhaustive visitors must handle the expanded alternatives. The 86 additional structures are in `StdAdditionalPayloads.inc`, and existing public headers expose the same variant. Do not retain assumptions that known type53 is opaque: use `StdPutModelMinusPayload` for editing and `StdType53Projector` for source-qualified resource projection. Malformed type53 extents now fail import at the command contract boundary.
+
+SPARC's `choices`/`StdSparcChoice` becomes `selectorSequence`/`StdSparcSequenceEntry`, with `selectorValue` and `durationTicks`. `choiceFirstRaw`/`choiceLastRaw` becomes `sequenceFirstRaw`/`sequenceLastRaw`; `durationOrActivationCount` becomes `anchorParameterRaw`. The old `setupWord0`/`setupWord1` interpretation is replaced by the four physical `preserved0c` bytes. The normal-child table is a deterministic, zero-duration-terminated sequence, not a weighted random choice table; this does not define every child branch. Reimport native sources rather than mechanically renaming old JSON.
+
+SPARC, PUTMODEL, MOTION PAUSE, MOVE MODEL, HIT WEAPON, and POINT LIGHT now join the preservation-bound shapes because their unresolved spans cannot safely be promoted to target-independent numeric fields. Constructed payloads without native evidence are writable only when their entire source layout is established and no preserved content remains. Preserve the receipt when editing or relocating partial shapes. This API revision implements source coverage; it introduces no cross-release adapters.
 
 ## Verification boundary
 

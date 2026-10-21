@@ -1,4 +1,5 @@
 #include "StdDocumentWriter.h"
+#include "Internal/StdStructuredCodecs.h"
 
 #include "../Compression/Aklz.h"
 #include "../SpiceRoot/Binary/EndianWriter.h"
@@ -48,6 +49,7 @@ void writePointLightRamp(EndianWriter& writer, const StdPointLightRamp& value) {
 
 std::vector<std::uint8_t> encodePayload(const StdEntryPayload& payload, const spice::root::Endian endian) {
     if (const auto* opaque = std::get_if<StdOpaquePayload>(&payload.content)) return opaque->bytes;
+    if (auto bytes = detail::encodeStructuredPayload(payload.content,endian)) return std::move(*bytes);
     EndianWriter writer(endian);
     std::visit([&](const auto& value) {
         using Payload = std::decay_t<decltype(value)>;
@@ -55,12 +57,11 @@ std::vector<std::uint8_t> encodePayload(const StdEntryPayload& payload, const sp
             writer.reserve(kStdSparcPayloadSize);
             writePrefix(writer, value.common);
             writer.write_u32(value.mldFilenameKey);
-            writer.write_i16(value.setupWord0);
-            writer.write_i16(value.setupWord1);
+            writer.write_bytes(value.preserved0c);
             writer.write_u32(value.childMetadataRaw);
             writer.write_i16(value.sparcDelayTicks);
             writer.write_i16(value.effectLifetimeTicks);
-            writer.write_i16(value.durationOrActivationCount);
+            writer.write_i16(value.anchorParameterRaw);
             writer.write_i16(value.childParameterS16);
             writeFloats(writer, value.positionOrOffset);
             writeFloats(writer, value.velocityVector);
@@ -72,12 +73,12 @@ std::vector<std::uint8_t> encodePayload(const StdEntryPayload& payload, const sp
             writeFloats(writer, value.childParameters40);
             writeFloats(writer, value.vectorMultipliers);
             writeFloats(writer, value.secondaryVector);
-            for (const auto& choice : value.choices) {
-                writer.write_i16(choice.value);
-                writer.write_i16(choice.weight);
+            for (const auto& choice : value.selectorSequence) {
+                writer.write_i16(choice.selectorValue);
+                writer.write_i16(choice.durationTicks);
             }
-            writer.write_i16(value.choiceFirstRaw);
-            writer.write_i16(value.choiceLastRaw);
+            writer.write_i16(value.sequenceFirstRaw);
+            writer.write_i16(value.sequenceLastRaw);
         } else if constexpr (std::is_same_v<Payload, StdFaceChangePayload>) {
             writer.reserve(kStdFaceChangePayloadSize);
             writePrefix(writer, value.common);

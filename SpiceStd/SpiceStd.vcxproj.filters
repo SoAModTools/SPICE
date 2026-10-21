@@ -81,4 +81,19 @@
       <Filter>Parser</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="StdAdditionalPayloads.inc"><Filter>Model</Filter></ClInclude>
+    <ClInclude Include="StdReleaseProfile.h"><Filter>Model</Filter></ClInclude>
+    <ClInclude Include="StdCommandCatalog.inc"><Filter>Model</Filter></ClInclude>
+    <ClInclude Include="Internal\StdStructuredCodecs.h"><Filter>Model</Filter></ClInclude>
+    <ClInclude Include="Internal\StdStructuredCodecSupport.h"><Filter>Model</Filter></ClInclude>
+    <ClInclude Include="Internal\StdStructuredPartitions.h"><Filter>Model</Filter></ClInclude>
+    <ClCompile Include="Internal\StdStructuredCodecs.cpp"><Filter>Parser</Filter></ClCompile>
+    <ClCompile Include="Internal\StdStructuredCodecs1.cpp"><Filter>Parser</Filter></ClCompile>
+    <ClCompile Include="Internal\StdStructuredCodecs2.cpp"><Filter>Parser</Filter></ClCompile>
+    <ClCompile Include="Internal\StdStructuredCodecs3.cpp"><Filter>Parser</Filter></ClCompile>
+    <ClCompile Include="Internal\StdStructuredCodecs4.cpp"><Filter>Parser</Filter></ClCompile>
+    <ClCompile Include="Internal\StdStructuredCodecs5.cpp"><Filter>Parser</Filter></ClCompile>
+    <ClCompile Include="Internal\StdStructuredCodecs6.cpp"><Filter>Parser</Filter></ClCompile>
+  </ItemGroup>
 </Project>

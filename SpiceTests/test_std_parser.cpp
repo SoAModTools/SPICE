@@ -150,12 +150,11 @@ StdEntryPayloadContent samplePayload(const std::uint32_t combinedType) {
         StdSparcPayload value{};
         value.common = samplePrefix();
         value.mldFilenameKey = 5100000U;
-        value.setupWord0 = -14;
-        value.setupWord1 = 15;
+        value.preserved0c = {0xf2U,0xffU,0x0fU,0U};
         value.childMetadataRaw = 0x16171819U;
         value.sparcDelayTicks = -17;
         value.effectLifetimeTicks = 19;
-        value.durationOrActivationCount = 21;
+        value.anchorParameterRaw = 21;
         value.childParameterS16 = -22;
         value.positionOrOffset = sampleFloats<3U>(0x3f800000U);
         value.velocityVector = sampleFloats<3U>(0x40000000U);
@@ -167,14 +166,14 @@ StdEntryPayloadContent samplePayload(const std::uint32_t combinedType) {
         value.childParameters40 = sampleFloats<2U>(0x40800000U);
         value.vectorMultipliers = sampleFloats<3U>(0x40a00000U);
         value.secondaryVector = sampleFloats<3U>(0x40c00000U);
-        for (std::size_t index = 0U; index < value.choices.size(); ++index) {
-            value.choices[index] = StdSparcChoice{
+        for (std::size_t index = 0U; index < value.selectorSequence.size(); ++index) {
+            value.selectorSequence[index] = StdSparcSequenceEntry{
                 static_cast<std::int16_t>(static_cast<int>(index) - 8),
                 static_cast<std::int16_t>(index < 4U ? index + 1U : 0U),
             };
         }
-        value.choiceFirstRaw = -35;
-        value.choiceLastRaw = 36;
+        value.sequenceFirstRaw = -35;
+        value.sequenceLastRaw = 36;
         return value;
     }
     if (combinedType == kStdPutModelCombinedType) {
@@ -436,6 +435,22 @@ std::vector<std::uint8_t> makeKnownOpaquePayload(
     return bytes;
 }
 
+
+// Build an independently bounded synthetic native source before exercising
+// editable, preservation-bearing payloads. This is fixture setup, not a public
+// receipt bypass: negative receipt tests use the production writer directly.
+StdDocumentWriteResult writeSyntheticSource(const StdDocument& document, const StdWriteTarget& target) {
+    const auto& table=std::get<StdEntryTableContent>(document.content);
+    const auto* descriptor=findStdCommandDescriptor(table.records.front().combinedType());
+    const auto native=makeKnownOpaquePayload(byteOrderFor(target.platform),descriptor->combinedType,descriptor->loaderPayloadSize);
+    auto imported=StdDocumentImporter::importBytes(native);
+    EXPECT_TRUE(imported.ok());
+    if(!imported.ok()) return {};
+    auto editable=document;
+    editable.sourceIdentity=imported.document->sourceIdentity;
+    return StdDocumentWriter::write(editable,target,&imported.receipt);
+}
+
 } // namespace
 
 TEST(SpiceStdDocumentImporter, EquivalentActionRowsAcrossEndianAndCompression) {
@@ -488,7 +503,7 @@ TEST(SpiceStdDocumentImporter, AllResearchBackedPayloadsRoundTripAcrossEncodings
         const auto expected = sampleTypedDocument(combinedType);
         for (const auto endian : { Endian::Little, Endian::Big }) {
             for (const auto compression : { StdCompression::None, StdCompression::Aklz }) {
-                const auto written = StdDocumentWriter::write(expected,
+                const auto written = writeSyntheticSource(expected,
                     { platformFor(endian), compression });
                 ASSERT_TRUE(written.ok()) << std::hex << combinedType;
                 const auto imported = StdDocumentImporter::importBytes(written.bytes);
@@ -516,39 +531,25 @@ TEST(SpiceStdDocumentImporter, KnownPayloadContractsRejectMissingAndWrongSize) {
     EXPECT_TRUE(hasCode(putModelWrongSize.diagnostics, StdDiagnosticCode::KnownPayloadSizeMismatch));
 }
 
-TEST(SpiceStdDocumentImporter, NewlyTypedCommandsAreReceiptFreeAndCrossEndian) {
-    const std::array types{
-        kStdPutModelCombinedType,
-        kStdMotionPauseCombinedType,
-        kStdMoveModelCombinedType,
-        kStdHitWeaponCombinedType,
-        kStdPointLightCombinedType,
-    };
-    for (const auto combinedType : types) {
-        const auto* descriptor = findStdCommandDescriptor(combinedType);
-        ASSERT_NE(descriptor, nullptr);
-        ASSERT_TRUE(descriptor->hasTypedPayloadCodec);
-        const auto expected = sampleTypedDocument(combinedType);
-        EXPECT_FALSE(expected.hasOpaqueContent());
-        const auto dreamcast = StdDocumentWriter::write(
-            expected, { StdPlatform::Dreamcast, StdCompression::None });
-        ASSERT_TRUE(dreamcast.ok()) << std::hex << combinedType;
-        const auto imported = StdDocumentImporter::importBytes(dreamcast.bytes);
-        ASSERT_TRUE(imported.ok()) << std::hex << combinedType;
-        EXPECT_EQ(*imported.document, expected);
-        const auto gameCube = StdDocumentWriter::write(
-            *imported.document, { StdPlatform::GameCube, StdCompression::Aklz });
-        ASSERT_TRUE(gameCube.ok()) << std::hex << combinedType;
-        const auto reparsed = StdDocumentImporter::importBytes(gameCube.bytes);
-        ASSERT_TRUE(reparsed.ok()) << std::hex << combinedType;
-        EXPECT_EQ(*reparsed.document, expected);
+TEST(SpiceStdDocumentImporter, StructuredRawSpansRequireNativeReceiptAndByteOrder) {
+    for(const auto key:{kStdPutModelCombinedType,kStdMotionPauseCombinedType,kStdMoveModelCombinedType,
+        kStdHitWeaponCombinedType,kStdPointLightCombinedType,kStdSparcCombinedType}) {
+        const auto expected=sampleTypedDocument(key);
+        EXPECT_TRUE(expected.hasOpaqueContent());
+        EXPECT_FALSE(StdDocumentWriter::write(expected,{StdPlatform::Dreamcast,StdCompression::None}).ok());
+        const auto source=writeSyntheticSource(expected,{StdPlatform::Dreamcast,StdCompression::None});
+        ASSERT_TRUE(source.ok());
+        const auto imported=StdDocumentImporter::importBytes(source.bytes);ASSERT_TRUE(imported.ok());
+        EXPECT_EQ(*imported.document,expected);
+        EXPECT_TRUE(StdDocumentWriter::write(*imported.document,{StdPlatform::Dreamcast,StdCompression::None},&imported.receipt).ok());
+        EXPECT_FALSE(StdDocumentWriter::write(*imported.document,{StdPlatform::GameCube,StdCompression::None},&imported.receipt).ok());
     }
 }
 
 TEST(SpiceStdDocumentWriter, PreservesPutModelRawTailAcrossByteOrders) {
     const auto document = sampleTypedDocument(kStdPutModelCombinedType);
     for (const auto platform : { StdPlatform::Dreamcast, StdPlatform::GameCube }) {
-        const auto written = StdDocumentWriter::write(
+        const auto written = writeSyntheticSource(
             document, { platform, StdCompression::None });
         ASSERT_TRUE(written.ok());
         ASSERT_GE(written.bytes.size(), 0x30U + kStdPutModelPayloadSize);
@@ -564,7 +565,7 @@ TEST(SpiceStdDocumentWriter, DoesNotSerializeMotionPauseRuntimeFlag) {
     auto& payload = std::get<StdMotionPausePayload>(
         std::get<StdEntryTableContent>(document.content).payloads[0].content);
     payload.common.commandFlags = 0U;
-    const auto written = StdDocumentWriter::write(
+    const auto written = writeSyntheticSource(
         document, { StdPlatform::Dreamcast, StdCompression::None });
     ASSERT_TRUE(written.ok());
     EXPECT_EQ(EndianReader(written.bytes, Endian::Little).read_u16(0x30U + 0x06U), 0U);
@@ -799,14 +800,14 @@ TEST(SpiceStdDocumentImporter, SparcNativeOffsetsAndSeparateTailAreBitExact) {
         checkFloats(sparc.childParameters40, 0x40U);
         checkFloats(sparc.vectorMultipliers, 0x48U);
         checkFloats(sparc.secondaryVector, 0x54U);
-        for (std::size_t i = 0; i < sparc.choices.size(); ++i) {
-            EXPECT_EQ(sparc.choices[i].value, reader.read_i16(0x30U + 0x60U + i * 4U));
-            EXPECT_EQ(sparc.choices[i].weight, reader.read_i16(0x30U + 0x62U + i * 4U));
+        for (std::size_t i = 0; i < sparc.selectorSequence.size(); ++i) {
+            EXPECT_EQ(sparc.selectorSequence[i].selectorValue, reader.read_i16(0x30U + 0x60U + i * 4U));
+            EXPECT_EQ(sparc.selectorSequence[i].durationTicks, reader.read_i16(0x30U + 0x62U + i * 4U));
         }
-        EXPECT_EQ(sparc.choiceFirstRaw, -17);
-        EXPECT_EQ(sparc.choiceLastRaw, 29);
+        EXPECT_EQ(sparc.sequenceFirstRaw, -17);
+        EXPECT_EQ(sparc.sequenceLastRaw, 29);
         const auto output = StdDocumentWriter::write(*imported.document,
-            { platformFor(endian), StdCompression::None });
+            { platformFor(endian), StdCompression::None }, &imported.receipt);
         ASSERT_TRUE(output.ok());
         EXPECT_EQ(output.bytes, bytes);
         auto edited = *imported.document;
@@ -815,9 +816,9 @@ TEST(SpiceStdDocumentImporter, SparcNativeOffsetsAndSeparateTailAreBitExact) {
         changed.effectLifetimeTicks = -15;
         changed.spawnCount = -3;
         changed.randomRange = 0;
-        changed.choices[63] = { 71, -73 };
-        changed.choiceFirstRaw = 79;
-        changed.choiceLastRaw = -83;
+        changed.selectorSequence[63] = { 71, -73 };
+        changed.sequenceFirstRaw = 79;
+        changed.sequenceLastRaw = -83;
         native.write_i16_at(0x30U + 0x14U, 13);
         native.write_i16_at(0x30U + 0x16U, -15);
         native.write_i16_at(0x30U + 0x34U, -3);
@@ -827,21 +828,21 @@ TEST(SpiceStdDocumentImporter, SparcNativeOffsetsAndSeparateTailAreBitExact) {
         native.write_i16_at(0x30U + 0x160U, 79);
         native.write_i16_at(0x30U + 0x162U, -83);
         const auto editedOutput = StdDocumentWriter::write(edited,
-            { platformFor(endian), StdCompression::None });
+            { platformFor(endian), StdCompression::None }, &imported.receipt);
         ASSERT_TRUE(editedOutput.ok());
         EXPECT_EQ(editedOutput.bytes, bytes); // only the named native spans changed
         const auto json = StdJsonExporter{}.toJson(edited);
         EXPECT_NE(json.find("\"sparcDelayTicks\":13"), std::string::npos);
         EXPECT_NE(json.find("\"effectLifetimeTicks\":-15"), std::string::npos);
-        EXPECT_NE(json.find("\"choiceLastRaw\":-83"), std::string::npos);
+        EXPECT_NE(json.find("\"sequenceLastRaw\":-83"), std::string::npos);
         EXPECT_EQ(json.find("\"behaviorFlags\""), std::string::npos);
         EXPECT_EQ(json.find("\"raw1c\""), std::string::npos);
     }
 }
 
-TEST(SpiceStdDocumentWriter, SparcIsEditableRelocatableAndCrossEndianWithoutReceipt) {
+TEST(SpiceStdDocumentWriter, SparcEditsAndRelocationRetainSourceReceipt) {
     const auto sourceDocument = sampleTypedDocument(kStdSparcCombinedType);
-    const auto source = StdDocumentWriter::write(sourceDocument,
+    const auto source = writeSyntheticSource(sourceDocument,
         { StdPlatform::Dreamcast, StdCompression::None });
     ASSERT_TRUE(source.ok());
     auto imported = StdDocumentImporter::importBytes(source.bytes);
@@ -849,11 +850,11 @@ TEST(SpiceStdDocumentWriter, SparcIsEditableRelocatableAndCrossEndianWithoutRece
     auto& table = std::get<StdEntryTableContent>(imported.document->content);
     auto& sparc = std::get<StdSparcPayload>(table.payloads[0].content);
     sparc.spawnCount += 1;
-    sparc.choices[0] = StdSparcChoice{ 44, 5 };
-    sparc.choices[63] = StdSparcChoice{ -77, 0 };
+    sparc.selectorSequence[0] = StdSparcSequenceEntry{ 44, 5 };
+    sparc.selectorSequence[63] = StdSparcSequenceEntry{ -77, 0 };
     EXPECT_EQ(sparc.formattedMldFilename(), std::optional<std::string>{ "E5100000.MLD" });
 
-    EXPECT_TRUE(StdDocumentWriter::write(*imported.document,
+    EXPECT_FALSE(StdDocumentWriter::write(*imported.document,
         { StdPlatform::Dreamcast, StdCompression::None }).ok());
 
     table.records.push_back(StdEntryRecord{
@@ -863,7 +864,7 @@ TEST(SpiceStdDocumentWriter, SparcIsEditableRelocatableAndCrossEndianWithoutRece
     });
     const auto expected = *imported.document;
     const auto relocated = StdDocumentWriter::write(expected,
-        { StdPlatform::GameCube, StdCompression::Aklz });
+        { StdPlatform::Dreamcast, StdCompression::Aklz }, &imported.receipt);
     ASSERT_TRUE(relocated.ok());
     const auto reparsed = StdDocumentImporter::importBytes(relocated.bytes);
     ASSERT_TRUE(reparsed.ok());
@@ -1101,7 +1102,7 @@ TEST(SpiceStdJsonExporter, SeparatesReceiptFromSemanticDocument) {
     ASSERT_TRUE(imported.ok());
     const auto json = StdJsonExporter{}.toJson(imported);
     EXPECT_NE(json.find("\"schema\": \"spice_std_json_export\""), std::string::npos);
-    EXPECT_NE(json.find("\"schemaVersion\": 7"), std::string::npos);
+    EXPECT_NE(json.find("\"schemaVersion\": 8"), std::string::npos);
     EXPECT_EQ(json.find("spice_std_document_v5"), std::string::npos);
     EXPECT_NE(json.find("\"receipt\""), std::string::npos);
     EXPECT_NE(json.find("\"document\""), std::string::npos);
@@ -1114,7 +1115,7 @@ TEST(SpiceStdJsonExporter, SeparatesReceiptFromSemanticDocument) {
 TEST(SpiceStdJsonExporter, EmitsStructuredModelAndLightPayloadsInCurrentExportSchema) {
     const auto putModelJson = StdJsonExporter{}.toJson(sampleTypedDocument(kStdPutModelCombinedType));
     EXPECT_NE(putModelJson.find("\"schema\": \"spice_std_json_export\""), std::string::npos);
-    EXPECT_NE(putModelJson.find("\"schemaVersion\": 7"), std::string::npos);
+    EXPECT_NE(putModelJson.find("\"schemaVersion\": 8"), std::string::npos);
     EXPECT_EQ(putModelJson.find("spice_std_document_v5"), std::string::npos);
     EXPECT_NE(putModelJson.find("\"kind\":\"putModel\""), std::string::npos);
     EXPECT_NE(putModelJson.find("\"modelTimeline\""), std::string::npos);
@@ -1217,7 +1218,7 @@ std::vector<std::uint8_t> makeStructuredNative(
 void checkStructuredFields(const StdEntryPayloadContent& content, const StructuredCommandCase& command) {
     std::visit([](const auto& value) {
         using Payload = std::decay_t<decltype(value)>;
-        if constexpr (!std::is_same_v<Payload, StdOpaquePayload> && !std::is_same_v<Payload, StdEffectWaitPayload>) {
+        if constexpr (requires { value.common; }) {
             EXPECT_EQ(value.common.primaryActionKey, -321);
             EXPECT_EQ(value.common.applicabilitySelectorRaw, 2);
             EXPECT_EQ(value.common.secondaryActionKey, -987);
@@ -1413,7 +1414,7 @@ TEST(SpiceStdStructuredPayloads, EnforcesNativeSizesAndExportsSemanticJson) {
             ASSERT_TRUE(imported.ok());
             const auto json = StdJsonExporter{}.toJson(imported);
             EXPECT_NE(json.find(std::string("\"kind\":\"") + command.jsonKind + '"'), std::string::npos);
-            EXPECT_NE(json.find("\"schemaVersion\": 7"), std::string::npos);
+            EXPECT_NE(json.find("\"schemaVersion\": 8"), std::string::npos);
             if (command.key == 0x0003000eU) {
                 EXPECT_NE(json.find("\"faceSelector\":-111,\"durationTicks\":563"), std::string::npos);
                 EXPECT_NE(json.find("\"repeatFirst\":-3"), std::string::npos);
@@ -1432,7 +1433,8 @@ TEST(SpiceStdStructuredPayloads, EnforcesNativeSizesAndExportsSemanticJson) {
             EXPECT_TRUE(hasCode(missing.diagnostics, StdDiagnosticCode::KnownPayloadMissing));
         }
     }
-    EXPECT_EQ(findStdCommandDescriptor(0x0003003eU), nullptr); // CAMERA EFFECT remains outside this batch.
+    ASSERT_NE(findStdCommandDescriptor(0x0003003eU), nullptr);
+    EXPECT_TRUE(findStdCommandDescriptor(0x0003003eU)->hasTypedPayloadCodec);
 }
 
 TEST(SpiceStdStructuredPayloads, RelocatesFaceChangeWithoutReinterpretingItsRawPrefix) {

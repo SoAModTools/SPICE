@@ -60,6 +60,13 @@ StdType53Projection StdType53Projector::project(const StdDocument& document,
     const auto fail = [&](StdType53ProjectionStatus status) { out.status = status; return out; };
     const auto platform = platformFor(profile);
     if (!platform) return fail(StdType53ProjectionStatus::UnsupportedProfile);
+    if (receipt.releaseProfile) {
+        // The model-reference enum intentionally excludes the debug executable;
+        // it has no independently qualified reference projection here.
+        const auto expected = static_cast<unsigned>(profile) - 1U;
+        if (!isValid(*receipt.releaseProfile) || static_cast<unsigned>(*receipt.releaseProfile) != expected)
+            return fail(StdType53ProjectionStatus::ReceiptMismatch);
+    }
     const auto* table = std::get_if<StdEntryTableContent>(&document.content);
     if (!table) return out;
     std::set<std::uint64_t> recordIds, payloadIds, ownedPayloads;
@@ -80,14 +87,15 @@ StdType53Projection StdType53Projector::project(const StdDocument& document,
     if (!record->payload) return fail(StdType53ProjectionStatus::MissingPayload);
     const auto* payload = findEntryPayload(*table, *record->payload);
     if (!payload) return fail(StdType53ProjectionStatus::MissingPayload);
-    const auto* opaque = std::get_if<StdOpaquePayload>(&payload->content);
-    if (!opaque || opaque->bytes.size() != kStdType53PayloadSize)
+    const auto* typed = std::get_if<StdPutModelMinusPayload>(&payload->content);
+    if (!typed)
         return fail(StdType53ProjectionStatus::MalformedPayload);
     const auto& bound = receipt.projectionEvidence_;
     if (!bound) return fail(StdType53ProjectionStatus::ReceiptRequired);
     if (document.sourceIdentity.token_ != bound->token
         || receipt.sourceSha256 != bound->sourceHash || receipt.sourceSize != bound->sourceSize
         || receipt.decodedSize != bound->decodedSize || receipt.byteOrder != bound->endian
+        || receipt.releaseProfile != bound->releaseProfile
         || receipt.compression != bound->compression || receipt.byteOrderSelection != bound->byteOrderSelection
         || receipt.byteOrder != byteOrderFor(*platform)) return fail(StdType53ProjectionStatus::ReceiptMismatch);
     if (detail::projectionDocumentHash(document) != bound->documentHash)
@@ -98,10 +106,9 @@ StdType53Projection StdType53Projector::project(const StdDocument& document,
     out.sourcePayloadOffset = bound->payloadOffsets[ordinal];
     out.sourceSha256 = bound->sourceHash;
     out.sourceSize = bound->sourceSize;
-    const spice::root::EndianReader reader(opaque->bytes, bound->endian);
-    out.resource = decodeStdModelResourceReference(reader.read_u32(8U), profile);
-    out.flags = reader.read_u32(0x10U);
-    out.delay = reader.read_i16(0x14U);
+    out.resource = decodeStdModelResourceReference(typed->resourceKey, profile);
+    out.flags = typed->modelFlags;
+    out.delay = typed->activationTick;
     out.status = out.resource.ok() ? StdType53ProjectionStatus::Resolved : StdType53ProjectionStatus::UnsupportedResourceKey;
     return out;
 }

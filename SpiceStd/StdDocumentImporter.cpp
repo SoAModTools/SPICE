@@ -1,4 +1,5 @@
 #include "StdDocumentImporter.h"
+#include "Internal/StdStructuredCodecs.h"
 #include "StdProjectionEvidence.h"
 #include "StdType53Projection.h"
 
@@ -69,11 +70,11 @@ std::array<StdFloat32, Size> readFloatArray(const EndianReader& reader, const st
     return result;
 }
 
-std::array<StdSparcChoice, 64U> readSparcChoices(
+std::array<StdSparcSequenceEntry, 64U> readSparcSequence(
     const EndianReader& reader, const std::size_t offset) {
-    std::array<StdSparcChoice, 64U> result{};
+    std::array<StdSparcSequenceEntry, 64U> result{};
     for (std::size_t index = 0U; index < result.size(); ++index) {
-        result[index] = StdSparcChoice{
+        result[index] = StdSparcSequenceEntry{
             reader.read_i16(offset + index * 4U),
             reader.read_i16(offset + index * 4U + 2U),
         };
@@ -136,7 +137,9 @@ StdHandledPayloadPrefix readHandledPrefix(const EndianReader& reader, const std:
 }
 
 StdEntryPayloadContent parseTypedPayload(
-    const std::uint32_t combinedType, const EndianReader& reader, const std::size_t offset) {
+    const std::uint32_t combinedType, const EndianReader& reader, const std::size_t offset,
+    const std::optional<StdReleaseProfile> profile) {
+    if (auto value=detail::parseStructuredPayload(combinedType,reader,offset,profile)) return std::move(*value);
     switch (combinedType) {
     case kStdFaceChangeCombinedType:
         return StdFaceChangePayload{
@@ -205,12 +208,11 @@ StdEntryPayloadContent parseTypedPayload(
         return StdSparcPayload{
             .common = readHandledPrefix(reader, offset),
             .mldFilenameKey = reader.read_u32(offset + 0x08U),
-            .setupWord0 = reader.read_i16(offset + 0x0cU),
-            .setupWord1 = reader.read_i16(offset + 0x0eU),
+            .preserved0c = readBytes<4U>(reader, offset + 0x0cU),
             .childMetadataRaw = reader.read_u32(offset + 0x10U),
             .sparcDelayTicks = reader.read_i16(offset + 0x14U),
             .effectLifetimeTicks = reader.read_i16(offset + 0x16U),
-            .durationOrActivationCount = reader.read_i16(offset + 0x18U),
+            .anchorParameterRaw = reader.read_i16(offset + 0x18U),
             .childParameterS16 = reader.read_i16(offset + 0x1aU),
             .positionOrOffset = readFloatArray<3U>(reader, offset + 0x1cU),
             .velocityVector = readFloatArray<3U>(reader, offset + 0x28U),
@@ -222,9 +224,9 @@ StdEntryPayloadContent parseTypedPayload(
             .childParameters40 = readFloatArray<2U>(reader, offset + 0x40U),
             .vectorMultipliers = readFloatArray<3U>(reader, offset + 0x48U),
             .secondaryVector = readFloatArray<3U>(reader, offset + 0x54U),
-            .choices = readSparcChoices(reader, offset + 0x60U),
-            .choiceFirstRaw = reader.read_i16(offset + 0x160U),
-            .choiceLastRaw = reader.read_i16(offset + 0x162U),
+            .selectorSequence = readSparcSequence(reader, offset + 0x60U),
+            .sequenceFirstRaw = reader.read_i16(offset + 0x160U),
+            .sequenceLastRaw = reader.read_i16(offset + 0x162U),
         };
     case kStdPutModelCombinedType:
         return StdPutModelPayload{
@@ -512,7 +514,8 @@ struct PayloadSpan {
     std::size_t end{ 0U };
 };
 
-Candidate tryEntryTable(const std::span<const std::uint8_t> bytes, const Endian endian) {
+Candidate tryEntryTable(const std::span<const std::uint8_t> bytes, const Endian endian,
+    const std::optional<StdReleaseProfile> profile) {
     Candidate result{};
     result.endian = endian;
     if (bytes.size() < kHeaderSize) return result;
@@ -562,14 +565,14 @@ Candidate tryEntryTable(const std::span<const std::uint8_t> bytes, const Endian 
         const auto size = reader.read_u32(offset + 0x08U);
         const auto* descriptor = findStdCommandDescriptor(combinedType);
         if (size == 0U) {
-            if (descriptor != nullptr) {
+            if (descriptor != nullptr && descriptor->hasFixedPayloadSize()) {
                 return malformed(endian, StdDiagnosticCode::KnownPayloadMissing,
                     "Known STD command is missing the fixed-size payload materialized by the game loader.",
                     offset + 0x08U);
             }
             continue;
         }
-        if (descriptor != nullptr && size != descriptor->loaderPayloadSize) {
+        if (descriptor != nullptr && descriptor->hasFixedPayloadSize() && size != descriptor->loaderPayloadSize) {
             return malformed(endian, StdDiagnosticCode::KnownPayloadSizeMismatch,
                 "Known STD command payload does not match its fixed loader size.", offset + 0x08U);
         }
@@ -581,7 +584,7 @@ Candidate tryEntryTable(const std::span<const std::uint8_t> bytes, const Endian 
                 "Entry payload is out of bounds or overlaps the record table.", offset + 0x08U);
         }
         const auto begin = static_cast<std::size_t>(begin64);
-        if (descriptor != nullptr && begin % 4U != 0U) {
+        if (descriptor != nullptr && descriptor->hasFixedPayloadSize() && begin % 4U != 0U) {
             result.warnings.push_back(StdDocumentDiagnostic{
                 StdDiagnosticCode::KnownPayloadMisaligned, StdDiagnosticSeverity::Warning,
                 "Known fixed-size payload is not four-byte aligned.", begin });
@@ -640,7 +643,7 @@ Candidate tryEntryTable(const std::span<const std::uint8_t> bytes, const Endian 
         payload.id = id;
         const auto* descriptor = findStdCommandDescriptor(record.combinedType());
         if (descriptor != nullptr && descriptor->hasTypedPayloadCodec) {
-            payload.content = parseTypedPayload(record.combinedType(), reader, span.begin);
+            payload.content = parseTypedPayload(descriptor->canonicalKey, reader, span.begin, profile);
         } else {
             payload.content = StdOpaquePayload{ std::vector<std::uint8_t>(
                 bytes.begin() + static_cast<std::ptrdiff_t>(span.begin),
@@ -733,12 +736,21 @@ StdDocumentImportResult StdDocumentImporter::importBytes(
         return result;
     }
 
+    result.receipt.releaseProfile = options.releaseProfile;
+    if (options.releaseProfile && (!isValid(*options.releaseProfile)
+        || (options.byteOrder && *options.byteOrder != byteOrderFor(*options.releaseProfile)))) {
+        addDiagnostic(result,StdDiagnosticCode::InvalidReleaseProfile,StdDiagnosticSeverity::Error,
+            "Explicit STD release profile is invalid or conflicts with byte order.");
+        return result;
+    }
+    const auto selectedOrder = options.byteOrder ? options.byteOrder
+        : options.releaseProfile ? std::optional{byteOrderFor(*options.releaseProfile)} : std::nullopt;
     std::vector<Candidate> candidates{};
     const auto appendCandidates = [&](const Endian endian) {
         candidates.push_back(tryActionRows(decoded, endian));
-        candidates.push_back(tryEntryTable(decoded, endian));
+        candidates.push_back(tryEntryTable(decoded, endian, options.releaseProfile));
     };
-    if (options.byteOrder.has_value()) appendCandidates(*options.byteOrder);
+    if (selectedOrder.has_value()) appendCandidates(*selectedOrder);
     else {
         appendCandidates(Endian::Little);
         appendCandidates(Endian::Big);
@@ -766,12 +778,12 @@ StdDocumentImportResult StdDocumentImporter::importBytes(
             addDiagnostic(result, issue->errorCode, StdDiagnosticSeverity::Error, issue->message, issue->offset);
             return result;
         }
-        if (!options.byteOrder.has_value()) {
+        if (!selectedOrder.has_value()) {
             addDiagnostic(result, StdDiagnosticCode::ByteOrderUndetectable, StdDiagnosticSeverity::Error,
                 "STD byte order cannot be inferred from an unrecognized layout; supply an explicit byte order to preserve it opaquely.");
             return result;
         }
-        result.receipt.byteOrder = *options.byteOrder;
+        result.receipt.byteOrder = *selectedOrder;
         result.receipt.byteOrderSelection = StdByteOrderSelection::CallerSpecified;
         result.document = StdDocument{ StdOpaqueContent{ std::vector<std::uint8_t>(decoded.begin(), decoded.end()) } };
         collectOpaqueEvidence(*result.document, result.receipt);
@@ -782,7 +794,7 @@ StdDocumentImportResult StdDocumentImporter::importBytes(
 
     const auto& selected = *valid.front();
     result.receipt.byteOrder = selected.endian;
-    result.receipt.byteOrderSelection = options.byteOrder.has_value()
+    result.receipt.byteOrderSelection = selectedOrder.has_value()
         ? StdByteOrderSelection::CallerSpecified : StdByteOrderSelection::AutoDetected;
     result.document = StdDocument{ selected.content };
     result.diagnostics.insert(result.diagnostics.end(), selected.warnings.begin(), selected.warnings.end());
@@ -791,7 +803,7 @@ StdDocumentImportResult StdDocumentImporter::importBytes(
         table && (std::any_of(table->records.begin(), table->records.end(), [](const auto& record) {
             return record.combinedType() == kStdType53CombinedType;
         }) || std::any_of(table->payloads.begin(), table->payloads.end(), [](const auto& payload) {
-            return payload.hasPreservationOnlySpans();
+            return payload.hasPreservationOnlySpans() || std::holds_alternative<StdOpaquePayload>(payload.content);
         }))) {
         auto evidence = std::make_shared<detail::StdProjectionEvidence>();
         evidence->token = std::make_shared<const std::uint8_t>(0U);
@@ -803,6 +815,7 @@ StdDocumentImportResult StdDocumentImporter::importBytes(
         evidence->endian = result.receipt.byteOrder;
         evidence->preservationPayloadIds = result.receipt.opaqueEvidence.payloadIds;
         evidence->compression = result.receipt.compression;
+        evidence->releaseProfile = result.receipt.releaseProfile;
         evidence->byteOrderSelection = result.receipt.byteOrderSelection;
         const spice::root::EndianReader reader(decoded, selected.endian);
         for (std::size_t i = 0; i < table->records.size(); ++i)
@@ -844,6 +857,7 @@ const char* toString(const StdByteOrderSelection value) noexcept {
 
 const char* toString(const StdDiagnosticCode value) noexcept {
     switch (value) {
+    case StdDiagnosticCode::InvalidReleaseProfile: return "invalid-release-profile";
     case StdDiagnosticCode::EmptyInput: return "empty_input";
     case StdDiagnosticCode::FileReadFailed: return "file_read_failed";
     case StdDiagnosticCode::AklzDecodeFailed: return "aklz_decode_failed";

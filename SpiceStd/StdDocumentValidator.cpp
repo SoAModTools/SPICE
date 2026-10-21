@@ -1,4 +1,5 @@
 #include "StdDocumentValidator.h"
+#include "Internal/StdStructuredCodecs.h"
 
 #include "StdSha256.h"
 #include "StdProjectionEvidence.h"
@@ -39,6 +40,7 @@ bool validateIds(const Range& values, StdDocumentValidationResult& result, const
 }
 
 std::size_t payloadSize(const StdEntryPayload& payload) {
+    if (const auto info=detail::structuredPayloadInfo(payload.content)) return info->size;
     return std::visit([](const auto& value) -> std::size_t {
         using Payload = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<Payload, StdSparcPayload>) return kStdSparcPayloadSize;
@@ -59,11 +61,13 @@ std::size_t payloadSize(const StdEntryPayload& payload) {
         else if constexpr (std::is_same_v<Payload, StdSetPausePayload>) return kStdSetPausePayloadSize;
         else if constexpr (std::is_same_v<Payload, StdReviveStopPayload>) return kStdReviveStopPayloadSize;
         else if constexpr (std::is_same_v<Payload, StdCallEffectPayload>) return kStdCallEffectPayloadSize;
-        else return value.bytes.size();
+        else if constexpr (std::is_same_v<Payload,StdOpaquePayload>) return value.bytes.size();
+        else return 0U;
     }, payload.content);
 }
 
 std::optional<std::uint32_t> typedCombinedType(const StdEntryPayload& payload) {
+    if (const auto info=detail::structuredPayloadInfo(payload.content)) return info->key;
     return std::visit([](const auto& value) -> std::optional<std::uint32_t> {
         using Payload = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<Payload, StdSparcPayload>) return kStdSparcCombinedType;
@@ -136,6 +140,10 @@ StdDocumentValidationResult StdDocumentValidator::validate(
     const StdDocument& document, const StdWriteTarget& target, const StdImportReceipt* receipt) {
     StdDocumentValidationResult result{};
     std::uint64_t declaredSize = 0U;
+    const auto profile = target.releaseProfile ? target.releaseProfile
+        : receipt ? receipt->releaseProfile : std::nullopt;
+    if (profile && (!isValid(*profile) || byteOrderFor(*profile) != byteOrderFor(target.platform)))
+        error(result,StdDiagnosticCode::InvalidReleaseProfile,"Release profile conflicts with output platform.");
 
     if (const auto* rows = std::get_if<StdActionRowsContent>(&document.content)) {
         if (rows->rows.empty()) error(result, StdDiagnosticCode::InvalidDocument, "Action-row documents require at least one row.");
@@ -179,7 +187,7 @@ StdDocumentValidationResult StdDocumentValidator::validate(
         for (const auto& record : table->records) {
             const auto* descriptor = findStdCommandDescriptor(record.combinedType());
             if (!record.payload.has_value()) {
-                if (descriptor != nullptr) {
+                if (descriptor != nullptr && descriptor->hasFixedPayloadSize()) {
                     error(result, StdDiagnosticCode::KnownPayloadMissing,
                         "Known STD command requires the fixed-size payload materialized by the game loader.");
                 }
@@ -194,11 +202,11 @@ StdDocumentValidationResult StdDocumentValidator::validate(
                 error(result, StdDiagnosticCode::DuplicateLayoutOwnership, "Each entry payload must be owned by exactly one record.");
             }
             const auto typedType = typedCombinedType(*payload);
-            if (typedType.has_value() && *typedType != record.combinedType()) {
+            if (typedType.has_value() && *typedType != (descriptor ? descriptor->canonicalKey : record.combinedType())) {
                 error(result, StdDiagnosticCode::InvalidDocument,
                     "Typed payload variant does not match its owning record's combined type.");
             }
-            if (descriptor != nullptr && payloadSize(*payload) != descriptor->loaderPayloadSize) {
+            if (descriptor != nullptr && descriptor->hasFixedPayloadSize() && payloadSize(*payload) != descriptor->loaderPayloadSize) {
                 error(result, StdDiagnosticCode::KnownPayloadSizeMismatch,
                     "Known STD command payload does not match its fixed loader size.");
             }
@@ -242,7 +250,7 @@ StdDocumentValidationResult StdDocumentValidator::validate(
                         [&](const auto& record) { return record.payload.has_value() && *record.payload == id; });
                     const auto* descriptor = owner == table->records.end()
                         ? nullptr : findStdCommandDescriptor(owner->combinedType());
-                    if (descriptor != nullptr && cursor % 4ULL != 0ULL) {
+                    if (descriptor != nullptr && descriptor->hasFixedPayloadSize() && cursor % 4ULL != 0ULL) {
                         warning(result, StdDiagnosticCode::KnownPayloadMisaligned,
                             "Known fixed-size payload is not four-byte aligned.");
                     }
@@ -287,15 +295,22 @@ StdDocumentValidationResult StdDocumentValidator::validate(
 
     if (const auto* table = std::get_if<StdEntryTableContent>(&document.content)) {
         for (const auto& payload : table->payloads) {
-            if (!payload.hasPreservationOnlySpans()) continue;
+            const auto info=detail::structuredPayloadInfo(payload.content,profile);
+            if (info && !info->profileValid)
+                error(result,StdDiagnosticCode::InvalidReleaseProfile,"Payload field representation does not match the explicit release profile.");
+            if (!payload.hasPreservationOnlySpans() && !std::holds_alternative<StdOpaquePayload>(payload.content)) continue;
             if (receipt == nullptr) continue; // The common receipt-required diagnostic below applies.
             const auto* evidence = receipt->projectionEvidence_.get();
             if (evidence == nullptr || !evidence->token || evidence->token != document.sourceIdentity.token_
                 || !contains(evidence->preservationPayloadIds, payload.id)
                 || evidence->sourceHash != receipt->sourceSha256 || evidence->sourceSize != receipt->sourceSize
-                || evidence->decodedSize != receipt->decodedSize || evidence->endian != receipt->byteOrder) {
+                || evidence->decodedSize != receipt->decodedSize || evidence->endian != receipt->byteOrder
+                || evidence->releaseProfile != receipt->releaseProfile
+                || evidence->compression != receipt->compression || evidence->byteOrderSelection != receipt->byteOrderSelection) {
                 error(result, StdDiagnosticCode::ReceiptMismatch,
                     "Partially decoded payload spans require their original document's import receipt.");
+            } else if (profile != receipt->releaseProfile) {
+                error(result,StdDiagnosticCode::InvalidReleaseProfile,"Preserved payload spans cannot change source release profile.");
             } else if (evidence->endian != byteOrderFor(target.platform)) {
                 error(result, StdDiagnosticCode::OpaqueByteOrderMismatch,
                     "Preservation-only spans in partially decoded payloads cannot cross byte order.");
@@ -306,6 +321,9 @@ StdDocumentValidationResult StdDocumentValidator::validate(
     if (document.hasOpaqueContent()) {
         if (receipt == nullptr) {
             error(result, StdDiagnosticCode::ReceiptRequired, "Writing opaque STD content requires its import receipt.");
+        } else if (profile != receipt->releaseProfile) {
+            error(result, StdDiagnosticCode::InvalidReleaseProfile,
+                "Opaque STD content cannot change source release profile.");
         } else if (receipt->byteOrder != byteOrderFor(target.platform)) {
             error(result, StdDiagnosticCode::OpaqueByteOrderMismatch,
                 "Opaque STD content cannot be written with a different byte order.");

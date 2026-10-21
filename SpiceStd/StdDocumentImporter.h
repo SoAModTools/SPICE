@@ -1,6 +1,7 @@
 #pragma once
 
 #include "StdDocument.h"
+#include "StdReleaseProfile.h"
 #include "../SpiceRoot/Binary/Endian.h"
 
 #include <array>
@@ -18,6 +19,7 @@ enum class StdCompression { None, Aklz };
 enum class StdDiagnosticSeverity { Info, Warning, Error };
 enum class StdByteOrderSelection { AutoDetected, CallerSpecified };
 enum class StdDiagnosticCode {
+    InvalidReleaseProfile,
     EmptyInput,
     FileReadFailed,
     AklzDecodeFailed,
@@ -72,6 +74,7 @@ struct StdImportReceipt {
     spice::root::Endian byteOrder{ spice::root::Endian::Big };
     StdByteOrderSelection byteOrderSelection{ StdByteOrderSelection::AutoDetected };
     StdOpaqueReceiptEvidence opaqueEvidence{};
+    std::optional<StdReleaseProfile> releaseProfile{};
 
 private:
     std::shared_ptr<const detail::StdProjectionEvidence> projectionEvidence_{};
@@ -82,6 +85,7 @@ private:
 
 struct StdImportOptions {
     std::optional<spice::root::Endian> byteOrder{};
+    std::optional<StdReleaseProfile> releaseProfile{};
 };
 
 struct StdDocumentImportResult {
