@@ -5,6 +5,8 @@
 #include "Internal/MldGroundDocumentConversion.h"
 #include "Internal/MldResourceEncoding.h"
 #include "Internal/MldNativeAssetLayout.h"
+#include "../SpiceModeling/NinjaEndianConverter.h"
+#include "../SpiceModeling/NinjaTextureListCodec.h"
 #include "../SpiceRoot/Binary/EndianWriter.h"
 #include "../SpiceRoot/Binary/EndianReader.h"
 
@@ -15,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -74,51 +77,14 @@ void writeU32(std::vector<std::uint8_t>& bytes, const std::size_t offset,
 }
 
 [[nodiscard]] std::optional<std::vector<std::uint8_t>> buildTextureList(
-    const MldTextureList& list, const spice::root::Endian endian) {
-    constexpr std::size_t headerSize = 8U;
-    constexpr std::size_t payloadHeaderSize = 8U;
-    constexpr std::size_t recordSize = 12U;
-    if (list.names.size() > (std::numeric_limits<std::uint32_t>::max() - payloadHeaderSize) / recordSize) return std::nullopt;
-    std::size_t payloadSize = payloadHeaderSize + list.names.size() * recordSize;
-    for (const auto& name : list.names) {
-        if (name.find('\0') != std::string::npos) return std::nullopt;
-        if (payloadSize >= std::numeric_limits<std::uint32_t>::max()
-            || name.size() > std::numeric_limits<std::uint32_t>::max() - payloadSize - 1U)
-            return std::nullopt;
-        payloadSize += name.size() + 1U;
-    }
-    if (payloadSize > std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
-    payloadSize = (payloadSize + 3U) & ~std::size_t{3U};
-    if (payloadSize > std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
-    std::vector<std::uint8_t> bytes(headerSize + payloadSize, 0U);
-    const char* tag = endian == spice::root::Endian::Little ? "NJTL" : "GJTL";
-    std::copy_n(tag, 4U, bytes.begin());
-    writeU32(bytes, 4U, static_cast<std::uint32_t>(payloadSize), endian);
-    writeU32(bytes, headerSize, 8U, endian);
-    writeU32(bytes, headerSize + 4U, static_cast<std::uint32_t>(list.names.size()), endian);
-    std::size_t nameOffset = payloadHeaderSize + list.names.size() * recordSize;
-    for (std::size_t index = 0U; index < list.names.size(); ++index) {
-        writeU32(bytes, headerSize + payloadHeaderSize + index * recordSize,
-            static_cast<std::uint32_t>(nameOffset), endian);
-        if (index < list.nativeRecordWords.size()) {
-            writeU32(bytes, headerSize + payloadHeaderSize + index * recordSize + 4U, list.nativeRecordWords[index][0], endian);
-            writeU32(bytes, headerSize + payloadHeaderSize + index * recordSize + 8U, list.nativeRecordWords[index][1], endian);
-        }
-        std::copy(list.names[index].begin(), list.names[index].end(),
-            bytes.begin() + static_cast<std::ptrdiff_t>(headerSize + nameOffset));
-        nameOffset += list.names[index].size() + 1U;
-    }
-    // The Ninja loader relocates the list's record pointer and each name pointer.
-    // All deltas fit in one byte: word 0, word 2, then every third word.
-    const auto pofOffset = bytes.size();
-    const auto pofSize = (list.names.size() + 1U + 3U) & ~std::size_t{3U};
-    bytes.resize(pofOffset + 8U + pofSize, 0U);
-    std::copy_n("POF0", 4U, bytes.begin() + pofOffset);
-    writeU32(bytes, pofOffset + 4U, static_cast<std::uint32_t>(pofSize), endian);
-    bytes[pofOffset + 8U] = 0x40U;
+    const MldTextureList& list, const spice::root::Endian targetEndian) {
+    std::vector<modeling::NinjaTextureListRecord> records;
     for (std::size_t i = 0; i < list.names.size(); ++i)
-        bytes[pofOffset + 9U + i] = i == 0U ? 0x42U : 0x43U;
-    return bytes;
+        records.push_back({list.names[i], i < list.nativeRecordWords.size()
+            ? list.nativeRecordWords[i] : std::array<std::uint32_t, 2U>{}});
+    const auto encoded = modeling::NinjaTextureListCodec::encode(records, targetEndian);
+    if (!encoded.ok()) return std::nullopt;
+    return encoded.bytes;
 }
 
 // Entry handlers receive a counted NJS texture list with MLD-absolute
@@ -150,6 +116,69 @@ struct EncodedObject {
     std::vector<std::uint8_t> bytes{};
     std::optional<std::uint32_t> textureOffset{};
     bool movedOpaqueAttachments{};
+};
+
+// Endian detection uses the bounded unit and explicit inspections, never the
+// containing MLD's platform. Endian-symmetric lengths require one valid physical
+// interpretation; an ambiguous result is not evidence of source byte order.
+[[nodiscard]] std::optional<std::vector<std::uint8_t>> prepareUnit(
+    const std::span<const std::uint8_t> unit, const spice::root::Endian target,
+    const std::vector<modeling::NinjaMotionInterpretation>& interpretations,
+    std::vector<MldDocumentDiagnostic>& diagnostics, const std::string& label) {
+    std::vector<modeling::NinjaEndianConversionResult> candidates;
+    for (const auto order : {spice::root::Endian::Little, spice::root::Endian::Big}) {
+        if (unit.size() < 8U) break;
+        const auto size = spice::root::EndianReader(unit, order).read_u32(4U);
+        if (size > unit.size() - 8U) continue;
+        const auto end = std::size_t{8U} + size;
+        if (end != unit.size()) {
+            if (unit.size() - end < 8U || std::string(reinterpret_cast<const char*>(unit.data() + end), 4U) != "POF0") continue;
+            if (spice::root::EndianReader(unit, order).read_u32(end + 4U) != unit.size() - end - 8U) continue;
+        }
+        modeling::NinjaEndianContext context(order);
+        context.motionInterpretations = interpretations;
+        candidates.push_back(modeling::NinjaEndianConverter::convert(unit, context, target));
+    }
+    const auto count = std::count_if(candidates.begin(), candidates.end(), [](const auto& candidate) { return candidate.ok(); });
+    if (count == 1) {
+        auto found = std::find_if(candidates.begin(), candidates.end(), [](const auto& candidate) { return candidate.ok(); });
+        return std::move(found->bytes);
+    }
+    diagnostics.push_back({ MldDiagnosticSeverity::Error,
+        label + (count > 1 ? ": native source byte order is ambiguous." : ": native target preparation failed.") });
+    if (count == 0) for (const auto& candidate : candidates) for (const auto& diagnostic : candidate.inspection.diagnostics)
+        diagnostics.push_back({ MldDiagnosticSeverity::Error, label + ": native range "
+            + std::to_string(diagnostic.range.offset) + "+" + std::to_string(diagnostic.range.length)
+            + ": " + diagnostic.description });
+    return std::nullopt;
+}
+
+[[nodiscard]] bool prepareChunks(std::vector<std::uint8_t>& source,
+    const model::MldNativeAssetSource& ownership, const spice::root::Endian target,
+    const std::vector<modeling::NinjaMotionInterpretation>& interpretations,
+    std::vector<MldDocumentDiagnostic>& diagnostics, const std::string& label) {
+    if (!ownership.owned || ownership.owned->offset != 0U || ownership.owned->size != source.size()
+        || ownership.chunks.empty()) {
+        diagnostics.push_back({ MldDiagnosticSeverity::Error, label + ": complete native ownership is unresolved." });
+        return false;
+    }
+    // All changes are confined to this local copy; a later failure emits none.
+    for (const auto& chunk : ownership.chunks) {
+        const auto end = chunk.pof0 ? chunk.pof0->end() : chunk.block.end();
+        if (chunk.block.offset > source.size() || end < chunk.block.offset || end > source.size()) return false;
+        const auto prepared = prepareUnit(std::span<const std::uint8_t>(source).subspan(
+            static_cast<std::size_t>(chunk.block.offset), static_cast<std::size_t>(end - chunk.block.offset)),
+            target, chunk.role == model::MldNativeChunkRole::Motion ? interpretations
+                : std::vector<modeling::NinjaMotionInterpretation>{}, diagnostics, label + " " + chunk.tag);
+        if (!prepared) return false;
+        copyAt(source, static_cast<std::size_t>(chunk.block.offset), *prepared);
+    }
+    return true;
+}
+
+struct PreparedResources {
+    std::map<MldObjectId, EncodedObject> objects;
+    std::map<MldMotionId, std::vector<std::uint8_t>> motions;
 };
 
 [[nodiscard]] bool matchesNativeTextureList(const std::vector<std::uint8_t>& bytes,
@@ -184,10 +213,9 @@ struct EncodedObject {
     return false;
 }
 
-// Ninja model payloads retain their own encoding. Only the MLD wrapper and
-// texture-list numbers are encoded in the destination container's endianness.
 [[nodiscard]] std::optional<EncodedObject> encodeObject(const MldObjectResource& object,
-    const MldDocument& document, const spice::root::Endian endian) {
+    const MldDocument& document, const spice::root::Endian endian, const MldNativeWriteMode mode,
+    std::vector<MldDocumentDiagnostic>& diagnostics) {
     std::vector<std::uint8_t> source{};
     if (const auto* decoded = std::get_if<std::shared_ptr<const modeling::ModelDocument>>(&object.payload)) {
         if (!*decoded) return std::nullopt;
@@ -206,7 +234,7 @@ struct EncodedObject {
     std::optional<spice::root::Endian> wrapperEndian{};
     bool recognized = modelTag(0U);
     if (!recognized && source.size() >= 16U) {
-        for (const auto order : {endian, endian == spice::root::Endian::Big
+        for (const auto order : {object.wrapperEndian.value_or(endian), object.wrapperEndian.value_or(endian) == spice::root::Endian::Big
             ? spice::root::Endian::Little : spice::root::Endian::Big}) {
             const spice::root::EndianReader reader(source, order);
             const auto offset = reader.read_u32(0U);
@@ -228,15 +256,35 @@ struct EncodedObject {
             if (modelTag(offset)) { modelOffset = offset; recognized = true; break; }
             const std::string tag(reinterpret_cast<const char*>(source.data() + offset), 4U);
             if (tag != "NJTL" && tag != "GJTL" && tag != "POF0") break;
-            const auto size = spice::root::EndianReader(source, endian).read_u32(offset + 4U);
-            if (size > source.size() - offset - 8U) break;
-            offset += 8U + size;
+            std::optional<std::uint32_t> size;
+            for (const auto order : {spice::root::Endian::Little, spice::root::Endian::Big}) {
+                const auto candidate = spice::root::EndianReader(source, order).read_u32(offset + 4U);
+                if (candidate <= source.size() - offset - 8U) {
+                    if (size && *size != candidate) { size.reset(); break; }
+                    size = candidate;
+                }
+            }
+            if (!size) break;
+            offset += 8U + *size;
         }
     }
     if (!recognized) {
+        if (mode == MldNativeWriteMode::MatchTarget) {
+            diagnostics.push_back({ MldDiagnosticSeverity::Error, "Object has no recognized bounded Ninja encoding; use explicit preservation to retain opaque bytes." });
+            return std::nullopt;
+        }
         if (object.textureList) return std::nullopt;
         return EncodedObject{ std::move(source) };
     }
+    const auto priorListOffset = wrapperEndian
+        ? spice::root::EndianReader(source, *wrapperEndian).read_u32(8U) : 0U;
+    std::optional<std::uint32_t> priorList;
+    if (priorListOffset != 0U) priorList = priorListOffset;
+    else if (!wrapperEndian && modelOffset != 0U) priorList = 0U;
+    const auto ownership = detail::describeNativeAsset(source, {0U, source.size()}, false,
+        static_cast<std::uint32_t>(modelOffset), priorList, wrapperEndian.has_value(), wrapperEndian.value_or(endian));
+    if (mode == MldNativeWriteMode::MatchTarget
+        && !prepareChunks(source, ownership, endian, {}, diagnostics, "Object " + std::to_string(object.id.value))) return std::nullopt;
     // A raw native model without an explicit texture dependency needs no new
     // wrapper. Retaining it also keeps no-edit output at its source extent.
     if (modelOffset == 0U && !object.textureList)
@@ -267,16 +315,6 @@ struct EncodedObject {
     }
     result.bytes.resize((result.bytes.size() + 3U) & ~std::size_t{3U}, 0U);
     auto newModelOffset = result.bytes.size();
-    const auto priorListOffset = wrapperEndian
-        ? spice::root::EndianReader(source, *wrapperEndian).read_u32(8U) : 0U;
-    std::optional<std::uint32_t> priorList;
-    if (priorListOffset != 0U) priorList = priorListOffset;
-    else if (!wrapperEndian && modelOffset != 0U && source.size() >= 4U) {
-        const std::string prefix(reinterpret_cast<const char*>(source.data()), 4U);
-        if (prefix == "NJTL" || prefix == "GJTL") priorList = 0U;
-    }
-    const auto ownership = detail::describeNativeAsset(source, {0U, source.size()}, false,
-        static_cast<std::uint32_t>(modelOffset), priorList, wrapperEndian.has_value(), wrapperEndian.value_or(endian));
     if (ownership.owned && ownership.owned->size == source.size()) {
         auto pieces = ownership.opaqueAttachments;
         for (const auto& chunk : ownership.chunks) if (chunk.role == model::MldNativeChunkRole::Model)
@@ -318,6 +356,41 @@ struct EncodedObject {
     return bytes;
 }
 
+[[nodiscard]] std::optional<PreparedResources> prepareResources(const MldDocument& document,
+    const MldWriteTarget& target, std::vector<MldDocumentDiagnostic>& diagnostics) {
+    PreparedResources prepared;
+    const auto endian = target.platform == MldPlatform::Dreamcast ? spice::root::Endian::Little : spice::root::Endian::Big;
+    std::set<MldObjectId> objects;
+    std::set<MldMotionId> motions;
+    for (const auto& entry : document.entries) {
+        for (auto slot : entry.objectSlots) if (slot) objects.insert(*slot);
+        for (auto slot : entry.motionSlots) if (slot) motions.insert(*slot);
+    }
+    if (target.nativeMode == MldNativeWriteMode::Preserve && (!objects.empty() || !motions.empty()))
+        diagnostics.push_back({ MldDiagnosticSeverity::Warning,
+            "Explicit native preservation retains source model/motion encoding; target platform selection does not convert those units." });
+    for (const auto id : objects) {
+        const auto encoded = encodeObject(*findById(document.objects, id), document, endian, target.nativeMode, diagnostics);
+        if (!encoded) return std::nullopt;
+        prepared.objects.emplace(id, *encoded);
+    }
+    for (const auto id : motions) {
+        const auto& resource = *findById(document.motions, id);
+        auto bytes = encodeMotion(resource.payload);
+        if (!bytes) return std::nullopt;
+        if (target.nativeMode == MldNativeWriteMode::MatchTarget) {
+            std::vector<modeling::NinjaMotionInterpretation> interpretations;
+            if (const auto* decoded = std::get_if<MldDecodedMotion>(&resource.payload))
+                for (const auto& variant : decoded->variants)
+                    interpretations.push_back({ variant.document->targetLayout(), variant.document->eulerWidth() });
+            bytes = prepareUnit(*bytes, endian, interpretations, diagnostics, "Motion " + std::to_string(id.value));
+            if (!bytes) return std::nullopt;
+        }
+        prepared.motions.emplace(id, std::move(*bytes));
+    }
+    return prepared;
+}
+
 [[nodiscard]] bool onlyModelsOwnList(const MldDocument& document, const MldTextureListId id) {
     const bool objectOwns = std::any_of(document.objects.begin(), document.objects.end(),
         [&](const auto& object) { return object.textureList == id; });
@@ -330,7 +403,7 @@ struct EncodedObject {
     const MldDocument& document,
     const MldWriteTarget& target,
     std::string& reason, const detail::MldImportState* state,
-    std::vector<MldDocumentDiagnostic>& diagnostics) {
+    std::vector<MldDocumentDiagnostic>& diagnostics, const PreparedResources& prepared) {
     constexpr std::size_t headerSize = 0x14U;
     constexpr std::size_t entrySize = 0x68U;
     if (document.entries.size() > (std::numeric_limits<std::uint32_t>::max() - headerSize) / entrySize) {
@@ -380,8 +453,8 @@ struct EncodedObject {
                 if (!selected(id)) return;
                 const auto* resource = findById(document.objects, id);
                 if (resource == nullptr) { ok = false; return; }
-                const auto encoded = encodeObject(*resource, document, file.endian);
-                if (!encoded || encoded->bytes.empty()) { ok = false; return; }
+                const auto* encoded = &prepared.objects.at(id);
+                if (encoded->bytes.empty()) { ok = false; return; }
                 if (encoded->movedOpaqueAttachments) diagnostics.push_back({ MldDiagnosticSeverity::Warning,
                     "Repacked object retains opaque attachments; unknown embedded references are not repaired." });
                 const auto address = appendAligned(file.decodedBytes, encoded->bytes);
@@ -398,8 +471,8 @@ struct EncodedObject {
             } else if constexpr (std::is_same_v<Id, MldMotionId>) {
                 if (!selected(id)) return;
                 const auto* resource = findById(document.motions, id);
-                const auto encoded = resource ? encodeMotion(resource->payload) : std::nullopt;
-                if (!encoded) { ok = false; return; }
+                if (!resource) { ok = false; return; }
+                const auto* encoded = &prepared.motions.at(id);
                 const auto address = appendAligned(file.decodedBytes, *encoded);
                 if (address == std::numeric_limits<std::uint32_t>::max()) { ok = false; return; }
                 motionAddresses.emplace(id.value, address);
@@ -545,6 +618,11 @@ struct EncodedObject {
             }
         }
         record.entry.tableIndex = index;
+        std::copy(source.nativeOpaqueBytes.begin(), source.nativeOpaqueBytes.end(),
+            file.decodedBytes.begin() + headerSize + index * entrySize + 0x38U);
+        if (std::any_of(source.nativeOpaqueBytes.begin(), source.nativeOpaqueBytes.end(), [](auto byte) { return byte != 0U; }))
+            diagnostics.push_back({ MldDiagnosticSeverity::Warning,
+                "Entry retains owned opaque bytes; unknown references and byte order are not repaired." });
         record.entry.entryId = source.entryId;
         record.entry.tblId = source.tableId;
         record.entry.fxnName = source.functionName;
@@ -579,7 +657,7 @@ struct EncodedObject {
 // Source preservation is only a layout optimization. Changed entry bindings,
 // identities, collection order, or native extents require fresh assembly.
 [[nodiscard]] bool canPreserve(const MldDocument& document, const MldImportReceipt& receipt,
-    const detail::MldImportState& state) {
+    const detail::MldImportState& state, const PreparedResources& prepared) {
     if (document.entries.size() != state.entryOrder.size()) return false;
     for (std::size_t i = 0; i < document.entries.size(); ++i)
         if (document.entries[i].id != state.entryOrder[i]
@@ -600,11 +678,11 @@ struct EncodedObject {
         || !matches(document.textureLists) || !matches(document.textureArchives) || !matches(document.opaqueMembers)) return false;
     for (const auto& layout : receipt.layout) {
         if (const auto* id = std::get_if<MldObjectId>(&layout.item)) {
-            const auto bytes = encodeObject(*findById(document.objects, *id), document, receipt.endian);
-            if (!bytes || bytes->bytes.size() != layout.encodedSize) return false;
+            const auto found = prepared.objects.find(*id);
+            if (found == prepared.objects.end() || found->second.bytes.size() != layout.encodedSize) return false;
         } else if (const auto* id = std::get_if<MldMotionId>(&layout.item)) {
-            const auto bytes = encodeMotion(findById(document.motions, *id)->payload);
-            if (!bytes || bytes->size() != layout.encodedSize) return false;
+            const auto found = prepared.motions.find(*id);
+            if (found == prepared.motions.end() || found->second.size() != layout.encodedSize) return false;
         } else if (const auto* id = std::get_if<MldOpaqueMemberId>(&layout.item)) {
             if (findById(document.opaqueMembers, *id)->payload.bytes.size() != layout.encodedSize) return false;
         }
@@ -647,8 +725,13 @@ MldDocumentWriteResult MldDocumentWriter::write(
     const auto validation = MldDocumentValidator::validate(document, target, receipt);
     result.diagnostics = validation.diagnostics;
     if (!validation.ok()) return result;
+    const auto prepared = prepareResources(document, target, result.diagnostics);
+    if (!prepared) {
+        result.diagnostics.push_back({ MldDiagnosticSeverity::Error, "Failed to prepare selected native MLD resources." });
+        return result;
+    }
     if (target.layout == MldContainerLayout::Rebuild || receipt == nullptr || !receipt->state_
-        || !canPreserve(document, *receipt, *receipt->state_)) {
+        || !canPreserve(document, *receipt, *receipt->state_, *prepared)) {
         if (document.hasOpaqueContent()) result.diagnostics.push_back({ MldDiagnosticSeverity::Warning,
             "Rebuild copies retained opaque bytes verbatim at new locations; unknown embedded references and byte order are not repaired." });
         if (receipt && receipt->state_) {
@@ -657,13 +740,10 @@ MldDocumentWriteResult MldDocumentWriter::write(
                     record.entry.objectAddresses, record.entry.groundAddresses, record.entry.motionAddresses})
                     if (list && !list->valid) result.diagnostics.push_back({ MldDiagnosticSeverity::Warning,
                         "A malformed source list has no complete semantic values; rebuilt entries emit their current list values." });
-            if (receipt->platform != target.platform && (!document.objects.empty() || !document.motions.empty()))
-                result.diagnostics.push_back({ MldDiagnosticSeverity::Warning,
-                    "Native models and motions retain their input encoding; this operation does not perform native endian conversion." });
         }
         std::string reason{};
         auto output = buildConstructiveFile(document, target, reason,
-            receipt && receipt->state_ ? receipt->state_.get() : nullptr, result.diagnostics);
+            receipt && receipt->state_ ? receipt->state_.get() : nullptr, result.diagnostics, *prepared);
         if (!output.has_value()) {
             result.diagnostics.push_back({ MldDiagnosticSeverity::Error, std::move(reason) });
             return result;
@@ -673,6 +753,7 @@ MldDocumentWriteResult MldDocumentWriter::write(
         const auto written = exporting::MldFileWriter{}.write(*output, exporting::MldWriteOptions{
             .platform = platform,
             .compressAklz = target.wrapper == MldWrapper::Aklz,
+            .nativeUnitsPreparedForTarget = target.nativeMode == MldNativeWriteMode::MatchTarget,
         });
         for (const auto& diagnostic : written.diagnostics) result.diagnostics.push_back(convertDiagnostic(diagnostic));
         if (written.ok()) result.bytes = written.bytes;
@@ -725,11 +806,7 @@ MldDocumentWriteResult MldDocumentWriter::write(
     // before assigning entry references, including models that grow and relocate.
     std::map<std::uint32_t, model::MldObjectResource> encodedObjects{};
     for (const auto& object : document.objects) {
-        const auto encoded = encodeObject(object, document, targetEndian);
-        if (!encoded) {
-            result.diagnostics.push_back({ MldDiagnosticSeverity::Error, "Cannot encode model or its texture list." });
-            return result;
-        }
+        const auto* encoded = &prepared->objects.at(object.id);
         if (encoded->movedOpaqueAttachments) result.diagnostics.push_back({ MldDiagnosticSeverity::Warning,
             "Repacked object retains opaque attachments; unknown embedded references are not repaired." });
         const auto layout = std::find_if(receipt->layout.begin(), receipt->layout.end(), [&](const auto& item) {
@@ -804,6 +881,7 @@ MldDocumentWriteResult MldDocumentWriter::write(
         destination.tblId = source.tableId;
         destination.fxnName = source.functionName;
         destination.transform = source.transform;
+        copyAt(output.decodedBytes, output.header.indexTableOffset + i * 0x68U + 0x38U, source.nativeOpaqueBytes);
         assignList(destination.groundLinks, source.groundLinks);
         assignList(destination.paramList2, source.parameterList2);
         assignList(destination.functionParameters, source.functionParameters);
@@ -823,37 +901,13 @@ MldDocumentWriteResult MldDocumentWriter::write(
             static_cast<std::size_t>(found->decodedOffset), member.payload.bytes);
     }
 
-    const auto populateOpaqueOrEncoded = [&](const auto& resources, const auto& addressById,
-        auto& destinations, const auto& encodeDecoded) -> bool {
-        for (const auto& source : resources) {
-            const auto address = addressById.at(source.id.value);
-            auto destination = destinations.find(address);
-            std::vector<std::uint8_t> encoded{};
-            if (const auto* opaque = std::get_if<MldOpaquePayload>(&source.payload)) encoded = opaque->bytes;
-            else if (!encodeDecoded(source.payload, encoded)) return false;
-            const auto layout = std::find_if(receipt->layout.begin(), receipt->layout.end(), [&](const auto& item) {
-                const auto* id = std::get_if<std::decay_t<decltype(source.id)>>(&item.item);
-                return id != nullptr && *id == source.id;
-            });
-            if (layout == receipt->layout.end()) return false;
-            if (destination != destinations.end()) {
-                destination->second.rawBytes = encoded;
-                destination->second.blockSize = encoded.size();
-            }
-            copyAt(output.decodedBytes, static_cast<std::size_t>(layout->decodedOffset), encoded);
-        }
-        return true;
-    };
-
-    if (!populateOpaqueOrEncoded(document.motions, motionAddresses, output.motionResources,
-        [&](const MldMotionPayload& payload, std::vector<std::uint8_t>& encoded) {
-            const auto written = encodeMotion(payload);
-            if (!written) return false;
-            encoded = *written;
-            return true;
-        })) {
-        result.diagnostics.push_back({ MldDiagnosticSeverity::Error, "Failed to encode an MLD motion resource." });
-        return result;
+    for (const auto& source : document.motions) {
+        const auto address = motionAddresses.at(source.id.value);
+        const auto& bytes = prepared->motions.at(source.id);
+        auto& destination = output.motionResources.at(address);
+        destination.rawBytes = bytes;
+        destination.blockSize = bytes.size();
+        copyAt(output.decodedBytes, address, bytes);
     }
 
     std::size_t groundIndex = 0U;
@@ -920,6 +974,7 @@ MldDocumentWriteResult MldDocumentWriter::write(
     const auto written = exporting::MldFileWriter{}.write(output, exporting::MldWriteOptions{
         .platform = platform,
         .compressAklz = target.wrapper == MldWrapper::Aklz,
+        .nativeUnitsPreparedForTarget = target.nativeMode == MldNativeWriteMode::MatchTarget,
     });
     for (const auto& diagnostic : written.diagnostics) result.diagnostics.push_back(convertDiagnostic(diagnostic));
     if (written.ok()) result.bytes = written.bytes;

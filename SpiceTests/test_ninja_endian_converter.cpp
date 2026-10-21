@@ -323,3 +323,30 @@ TEST(NinjaEndianConverter, CoversAllPolygonDispatchBranchesWithDeclaredSizes) {
         check(f, M::NinjaEndianContext(E::Big));
     }
 }
+
+TEST(SpiceModelingTextureListCodec, EncodesKnownBytesForBothTagsAndOrders) {
+    const std::array<M::NinjaTextureListRecord, 1> records{{{"a", {0x12345678U, 0x9abcdef0U}}}};
+    for (auto endian : {E::Big, E::Little}) for (const auto* tag : {"NJTL", "GJTL"}) {
+        Fixture expected(tag, endian);
+        expected.put(8U, 8U); expected.put(12U, 1U);
+        expected.put(16U, 20U); expected.put(20U, 0x12345678U); expected.put(24U, 0x9abcdef0U);
+        expected.bytes.insert(expected.bytes.end(), {'a',0,0,0});
+        expected.pof({0x40U, 0x42U, 0U, 0U});
+        const auto encoded = M::NinjaTextureListCodec::encode(records, endian, tag);
+        ASSERT_TRUE(encoded.ok());
+        EXPECT_EQ(encoded.bytes, expected.bytes);
+    }
+    EXPECT_EQ(records.front().name, "a");
+}
+
+TEST(SpiceModelingTextureListCodec, EncodesEmptyListAndRejectsInvalidNamesAndTags) {
+    for (auto endian : {E::Big, E::Little}) {
+        const auto empty = M::NinjaTextureListCodec::encode({}, endian);
+        ASSERT_TRUE(empty.ok());
+        EXPECT_TRUE(C::inspect(empty.bytes, M::NinjaEndianContext(endian)).complete);
+    }
+    const std::array<M::NinjaTextureListRecord, 1> invalid{{{std::string("a\0b", 3U), {}}}};
+    const auto failed = M::NinjaTextureListCodec::encode(invalid, E::Little);
+    EXPECT_FALSE(failed.ok()); EXPECT_TRUE(failed.bytes.empty());
+    EXPECT_FALSE(M::NinjaTextureListCodec::encode({}, E::Big, "BAD!").ok());
+}

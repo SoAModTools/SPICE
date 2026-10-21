@@ -7,12 +7,16 @@
 namespace spice::mld {
 
 enum class MldContainerLayout { Automatic, Rebuild };
+enum class MldNativeWriteMode { MatchTarget, Preserve };
 
 struct MldWriteTarget {
     MldPlatform platform{ MldPlatform::GameCube };
     MldWrapper wrapper{ MldWrapper::Aklz };
     // Automatic preserves compatible source layouts; structural edits rebuild.
     MldContainerLayout layout{ MldContainerLayout::Automatic };
+    // MatchTarget converts bounded Ninja units. Preserve explicitly retains their
+    // source encoding and does not claim cross-platform native conversion.
+    MldNativeWriteMode nativeMode{ MldNativeWriteMode::MatchTarget };
 };
 
 enum class MldWriteReadiness { Invalid, Ready };

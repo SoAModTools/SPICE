@@ -32,6 +32,8 @@ std::array<std::uint8_t, 32U> entryBindingHash(const MldEntry& entry) {
     const auto& presence = entry.presentEmptyLists;
     for (bool value : {presence.groundLinks, presence.parameterList2, presence.functionParameters,
         presence.objectSlots, presence.groundSlots, presence.motionSlots}) word(value);
+    bytes.insert(bytes.end(), entry.nativeOpaqueBytes.begin(), entry.nativeOpaqueBytes.end());
+    word(entry.sourceListsComplete);
     return sha256(bytes);
 }
 }

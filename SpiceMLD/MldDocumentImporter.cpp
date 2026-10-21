@@ -15,6 +15,27 @@
 namespace spice::mld {
 namespace {
 
+std::optional<model::MldNativeAssetSource> detachedNativeSource(const model::MldNativeAssetSource& source) {
+    if (!source.owned) return std::nullopt;
+    auto result = source;
+    const auto base = source.owned->offset;
+    const auto normalize = [&](model::MldByteRange& range) { range.offset -= base; };
+    result.backing = *source.owned;
+    normalize(result.backing);
+    normalize(*result.owned);
+    if (result.wrapper) normalize(*result.wrapper);
+    if (result.declaredAllocation) normalize(*result.declaredAllocation);
+    for (auto& chunk : result.chunks) {
+        normalize(chunk.block); normalize(chunk.payload);
+        if (chunk.pof0) normalize(*chunk.pof0);
+    }
+    for (auto& range : result.opaqueAttachments) normalize(range);
+    if (result.textureListAddress && *result.textureListAddress >= base)
+        result.textureListAddress = static_cast<std::uint32_t>(*result.textureListAddress - base);
+    else result.textureListAddress.reset();
+    return result;
+}
+
 template <typename Id>
 [[nodiscard]] std::optional<Id> resolveSlot(
     const std::uint32_t address,
@@ -160,6 +181,8 @@ void preserveFragment(detail::MldImportState& state,
         const auto id = MldObjectId{ document.objects.size() + 1U };
         objectIds.emplace(address, id);
         MldObjectResource output{ .id = id };
+        output.nativeSource = detachedNativeSource(resource.nativeSource);
+        if (resource.nativeSource.wrapper) output.wrapperEndian = source.endian;
         if (resource.nativeSource.owned) {
             const auto decoded = modeling::ModelDocumentCodec::decode(resource.rawBytes,
                 resource.modelReadOffset.has_value() ? static_cast<std::uint32_t>(*resource.modelReadOffset) : 0U);
@@ -175,6 +198,7 @@ void preserveFragment(detail::MldImportState& state,
         const auto id = MldMotionId{ document.motions.size() + 1U };
         motionIds.emplace(address, id);
         MldMotionResource output{ .id = id };
+        output.nativeSource = detachedNativeSource(resource.nativeSource);
         modeling::MotionKind kind = modeling::MotionKind::Unknown;
         if (resource.structure.header.kind == modeling::File::NinjaMotionKind::Node) kind = modeling::MotionKind::Node;
         else if (resource.structure.header.kind == modeling::File::NinjaMotionKind::Shape) kind = modeling::MotionKind::Shape;
@@ -323,6 +347,11 @@ void preserveFragment(detail::MldImportState& state,
                 record.functionParametersPointer != 0U, record.objectAddressesPointer != 0U,
                 record.groundAddressesPointer != 0U, record.motionAddressesPointer != 0U },
         };
+        if (record.rawBytes.size() >= 0x44U)
+            std::copy_n(record.rawBytes.begin() + 0x38U, output.nativeOpaqueBytes.size(), output.nativeOpaqueBytes.begin());
+        for (const auto& list : {entry.groundLinks, entry.paramList2, entry.functionParameters,
+            entry.objectAddresses, entry.groundAddresses, entry.motionAddresses})
+            if (list && !list->valid) output.sourceListsComplete = false;
         document.entries.push_back(std::move(output));
         const auto offset = source.header.indexTableOffset + entry.tableIndex * 0x68U;
         ordered.emplace_back(offset, id);

@@ -239,7 +239,7 @@ TEST(MldMotionListProjection, AbsentAndMalformedListsNeverCertifyEmpty) {
             const auto p = MldMotionListProjector::selectImportedEntry(*imported.document, 0, imported.receipt);
             EXPECT_EQ(p.bindingStatus, MldSourceBindingStatus::Matched);
             EXPECT_EQ(p.listStatus, c.status); EXPECT_FALSE(p.verifiedPresentEmpty());
-            const MldWriteTarget target{endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw};
+            const MldWriteTarget target{endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw, MldContainerLayout::Automatic, MldNativeWriteMode::Preserve};
             const auto written = MldDocumentWriter::write(*imported.document, target, &imported.receipt);
             if (c.status == MldMotionListStatus::Absent) {
                 ASSERT_TRUE(written.ok());
@@ -289,7 +289,8 @@ TEST(MldMotionListProjection, WritingEditedListDoesNotMutateImportEvidence) {
     edited.entries[0].motionSlots.push_back(std::nullopt);
     EXPECT_EQ(MldMotionListProjector::selectImportedEntry(edited, 0, imported.receipt).bindingStatus,
         MldSourceBindingStatus::SourceChanged);
-    const auto written = MldDocumentWriter::write(edited, {MldPlatform::GameCube, MldWrapper::Raw}, &imported.receipt);
+    const auto written = MldDocumentWriter::write(edited,
+        {MldPlatform::GameCube, MldWrapper::Raw, MldContainerLayout::Automatic, MldNativeWriteMode::Preserve}, &imported.receipt);
     ASSERT_TRUE(written.ok());
     EXPECT_TRUE(MldMotionListProjector::selectImportedEntry(*imported.document, 0, imported.receipt).verifiedPresentEmpty());
     const auto reparsed = MldDocumentImporter::importBytes(written.bytes);
@@ -298,7 +299,7 @@ TEST(MldMotionListProjection, WritingEditedListDoesNotMutateImportEvidence) {
     EXPECT_EQ(fresh.listStatus, MldMotionListStatus::PresentNonempty);
     EXPECT_EQ(fresh.declaredSlotCount, 1U); EXPECT_FALSE(fresh.motionFrames.ok());
     const auto compressed = MldDocumentWriter::write(*imported.document,
-        {MldPlatform::GameCube, MldWrapper::Aklz}, &imported.receipt);
+        {MldPlatform::GameCube, MldWrapper::Aklz, MldContainerLayout::Automatic, MldNativeWriteMode::Preserve}, &imported.receipt);
     ASSERT_TRUE(compressed.ok());
     const auto wrapped = MldDocumentImporter::importBytes(compressed.bytes);
     ASSERT_TRUE(wrapped.ok()); EXPECT_EQ(wrapped.receipt.wrapper, MldWrapper::Aklz);

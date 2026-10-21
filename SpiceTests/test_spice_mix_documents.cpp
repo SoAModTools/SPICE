@@ -115,7 +115,7 @@ std::vector<std::uint8_t> makeTwoTextureMld() {
     writeU32Be(bytes, 0x34U, 0x118U);
     writeU32Be(bytes, 0x38U, 0x120U);
     writeU32Be(bytes, 0x3CU, 0x128U);
-    writeU32Be(bytes, 0x40U, static_cast<std::uint32_t>(textureTable));
+    writeU32Be(bytes, 0x40U, 0U); // Texture-only entry; the archive is not a counted texture list.
     const std::string functionName = "textures";
     std::copy(functionName.begin(), functionName.end(), bytes.begin() + 0x44U);
     writeU32Be(bytes, 0x100U, 0U);
@@ -256,7 +256,7 @@ std::vector<std::uint8_t> makeDreamcastTextureMld(
     writeU32Le(bytes, 0x34U, 0x118U);
     writeU32Le(bytes, 0x38U, 0x120U);
     writeU32Le(bytes, 0x3CU, 0x128U);
-    writeU32Le(bytes, 0x40U, static_cast<std::uint32_t>(textureTable));
+    writeU32Le(bytes, 0x40U, 0U); // Texture-only entry; the archive is not a counted texture list.
     const std::string functionName = "textures";
     std::copy(functionName.begin(), functionName.end(), bytes.begin() + 0x44U);
     writeU32Le(bytes, 0x100U, 0U);

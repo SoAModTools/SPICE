@@ -549,6 +549,10 @@ MldWriteResult MldFileWriter::write(const model::MldFile& file, const MldWriteOp
         ? platformForEndian(file.endian) : file.sourcePlatform;
     const auto targetPlatform = options.platform.value_or(sourcePlatform);
     const auto targetEndian = endianForPlatform(targetPlatform, file.endian);
+    if (targetEndian != file.endian && !options.nativeUnitsPreparedForTarget
+        && (!file.objectResources.empty() || !file.motionResources.empty()))
+        addDiagnostic(result, model::MldDiagnostic::Severity::Warning,
+            "Low-level native preservation: Ninja model/motion bytes are copied without endian conversion; use MldDocumentWriter for target preparation.");
     const bool targetCompressed = options.compressAklz.value_or(file.sourceWasCompressedAklz);
     if (targetCompressed && targetPlatform != model::TargetPlatform::GameCube) {
         addDiagnostic(result, model::MldDiagnostic::Severity::Error, "AKLZ compression is GameCube-only.");

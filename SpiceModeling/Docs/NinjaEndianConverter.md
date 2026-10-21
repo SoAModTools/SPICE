@@ -46,3 +46,7 @@ Only structurally established alignment is retained as padding: a short gap imme
 NJBM basic geometry and other tags without complete native parser descriptions return precise diagnostics. This service supplies no texture image transcoding, semantic serialization, deduplication, container placement, or runtime compatibility certification. It imposes no source-size budget; bounds follow available input and the native reader's 32-bit address representation.
 
 SpiceMLD integration is separate. SpiceMLD owns container entries, assignments, wrappers, list associations, archives, and final placement. It must pass bounded native units and interpretation context to this service rather than duplicate Ninja field rules.
+
+## Tagged texture-list encoding
+
+`NinjaTextureListCodec::encode(records, targetEndian, tag)` emits a bounded NJTL/GJTL list plus POF0 from names and two retained native record words per slot. It creates canonical fields and delegates endian conversion and verification to `NinjaEndianConverter`. Empty lists use a null record pointer. Embedded nulls, unsupported tags, and nonrepresentable sizes return diagnostics and no bytes. This API owns native relative pointers and relocation emission; it has no MLD dependency, texture-image codec, or container-absolute placement policy.

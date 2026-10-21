@@ -670,6 +670,16 @@ spice::mld::MldDocument makeTextureBindingDocument(const Endian endian) {
 }
 }
 
+namespace {
+// These fixtures deliberately include unresolved native storage and exercise
+// ownership, container reconstruction, and texture bindings in preservation mode.
+spice::mld::MldDocumentWriteResult writePreserving(const spice::mld::MldDocument& document,
+    spice::mld::MldWriteTarget target, const spice::mld::MldImportReceipt* receipt = nullptr) {
+    target.nativeMode = spice::mld::MldNativeWriteMode::Preserve;
+    return spice::mld::MldDocumentWriter::write(document, target, receipt);
+}
+}
+
 TEST(MldNativeOwnership, BoundsModelAndMotionUnitsIndependentlyOfArchiveAndTrailingBytes) {
     for (const auto containerEndian : { Endian::Big, Endian::Little }) {
         for (const auto nativeEndian : { Endian::Big, Endian::Little }) {
@@ -729,7 +739,7 @@ TEST(MldNativeOwnership, StandaloneEncodingsExcludeArchiveAndDocumentOpaqueMembe
             ASSERT_EQ(slots.size(), 3U);
             EXPECT_EQ(slots[0], slots[2]);
             EXPECT_FALSE(slots[1]);
-            const auto written = MldDocumentWriter::write(*imported.document,
+            const auto written = writePreserving(*imported.document,
                 { endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast,
                   compressed ? MldWrapper::Aklz : MldWrapper::Raw }, &imported.receipt);
             ASSERT_TRUE(written.ok());
@@ -767,7 +777,7 @@ TEST(MldNativeOwnership, KeepsWrapperDependenciesAndOpaqueAttachmentsWithinTheir
         const auto& object = std::get<std::shared_ptr<const spice::modeling::ModelDocument>>(
             imported.document->objects.front().payload);
         EXPECT_EQ(spice::modeling::ModelDocumentCodec::encode(*object).bytes.size(), 0x90U);
-        const auto written = MldDocumentWriter::write(*imported.document,
+        const auto written = writePreserving(*imported.document,
             {endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw}, &imported.receipt);
         ASSERT_TRUE(written.ok());
         EXPECT_EQ(written.bytes, bytes);
@@ -949,7 +959,7 @@ TEST(MldContainerRebuild, EntryCompositionAndLargerReplacementsKeepOtherAssignme
         ASSERT_TRUE(scratch.ok());
         ASSERT_TRUE(MldContainerEditor::removeEntry(document, *scratch.id).ok());
         const MldWriteTarget target{ endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw };
-        const auto written = MldDocumentWriter::write(document, target, &imported.receipt);
+        const auto written = writePreserving(document, target, &imported.receipt);
         ASSERT_TRUE(written.ok());
         const auto check = MldParser{}.parseBytes(written.bytes);
         ASSERT_EQ(check.entries.size(), 2U);
@@ -971,7 +981,7 @@ TEST(MldContainerRebuild, EntryCompositionAndLargerReplacementsKeepOtherAssignme
         EXPECT_EQ(check.textureArchive->entries.front().encodedData,
             MldParser{}.parseBytes(source).textureArchive->entries.front().encodedData);
         EXPECT_TRUE(MldDocumentImporter::importBytes(written.bytes).ok());
-        EXPECT_EQ(MldDocumentWriter::write(document, target, &imported.receipt).bytes, written.bytes);
+        EXPECT_EQ(writePreserving(document, target, &imported.receipt).bytes, written.bytes);
     }
 }
 
@@ -1078,7 +1088,7 @@ TEST(MldContainerRebuild, ObjectPackagesCarryIndependentListsAndEncodedTextureMe
         EXPECT_EQ(newBinding.texture->encodedBytes, newImage);
         EXPECT_EQ(MldTextureResolver::resolveObjectTexture(document, document.objects.front().id, 0U).texture->encodedBytes, oldImage);
         document.textureArchives.front().textures.back().nativeRecordWords[0] = 0x12345678U;
-        const auto written = MldDocumentWriter::write(document,
+        const auto written = writePreserving(document,
             { endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw });
         ASSERT_TRUE(written.ok());
         const auto imported = MldDocumentImporter::importBytes(written.bytes);
@@ -1142,7 +1152,7 @@ TEST(MldContainerRebuild, RebindingAnObjectRetainsItsOwnedOpaqueGapsAndTail) {
             [&](const auto& item) { return item.id == *binding; });
         ASSERT_NE(list, imported.document->textureLists.end());
         list->names.front() = "replacement_with_a_longer_name";
-        const auto written = MldDocumentWriter::write(*imported.document,
+        const auto written = writePreserving(*imported.document,
             { endian == Endian::Big ? MldPlatform::GameCube : MldPlatform::Dreamcast, MldWrapper::Raw }, &imported.receipt);
         ASSERT_TRUE(written.ok());
         const auto check = MldParser{}.parseBytes(written.bytes);
@@ -1166,7 +1176,7 @@ TEST(MldTextureBindings, ImportsAndResolvesIndependentListsAcrossPlatformsAndCom
         MldWriteTarget{MldPlatform::GameCube, MldWrapper::Raw}, MldWriteTarget{MldPlatform::GameCube, MldWrapper::Aklz}}) {
         const auto endian = target.platform == MldPlatform::Dreamcast ? Endian::Little : Endian::Big;
         auto document = makeTextureBindingDocument(endian);
-        const auto bytes = MldDocumentWriter::write(document, target);
+        const auto bytes = writePreserving(document, target);
         ASSERT_TRUE(bytes.ok());
         const auto imported = MldDocumentImporter::importBytes(bytes.bytes);
         ASSERT_TRUE(imported.ok());
@@ -1234,7 +1244,7 @@ TEST(MldTextureBindings, EditsGrowListsReplaceImagesAndReorderArchiveWithoutCros
     for (const auto target : {MldWriteTarget{MldPlatform::Dreamcast, MldWrapper::Raw},
         MldWriteTarget{MldPlatform::GameCube, MldWrapper::Aklz}}) {
         const auto endian = target.platform == MldPlatform::Dreamcast ? Endian::Little : Endian::Big;
-        auto initial = MldDocumentWriter::write(makeTextureBindingDocument(endian), target);
+        auto initial = writePreserving(makeTextureBindingDocument(endian), target);
         ASSERT_TRUE(initial.ok());
         auto imported = MldDocumentImporter::importBytes(initial.bytes);
         ASSERT_TRUE(imported.ok());
@@ -1248,7 +1258,7 @@ TEST(MldTextureBindings, EditsGrowListsReplaceImagesAndReorderArchiveWithoutCros
         auto& replacement = doc.textureArchives[0].textures.front();
         replacement.encodedBytes = endian == Endian::Little ? encodePvrTexture(16U, 9U, 31U)
             : encodeTexture(makeImage(16U, 16U, 31U), spice::gvm::model::TextureFormat::RGB565);
-        const auto changed = MldDocumentWriter::write(doc, target, &imported.receipt);
+        const auto changed = writePreserving(doc, target, &imported.receipt);
         ASSERT_TRUE(changed.ok());
         const auto check = MldDocumentImporter::importBytes(changed.bytes);
         ASSERT_TRUE(check.ok());
@@ -1266,7 +1276,7 @@ TEST(MldTextureBindings, EntryEditsModelReplacementAndAbsentListsStayIndependent
     const MldWriteTarget target{MldPlatform::Dreamcast, MldWrapper::Raw};
     auto doc = makeTextureBindingDocument(Endian::Little);
     doc.textureLists[1].nativeRecordWords = {{{0x12345678U, 0xABCDEF01U}}};
-    auto initial = MldDocumentWriter::write(doc, target);
+    auto initial = writePreserving(doc, target);
     ASSERT_TRUE(initial.ok());
     auto imported = MldDocumentImporter::importBytes(initial.bytes);
     ASSERT_TRUE(imported.ok());
@@ -1284,7 +1294,7 @@ TEST(MldTextureBindings, EntryEditsModelReplacementAndAbsentListsStayIndependent
     edited.textureLists.push_back({extra, {"model", "entry"}});
     edited.layout.push_back(extra);
     entry.textureList = extra;
-    auto written = MldDocumentWriter::write(edited, target, &imported.receipt);
+    auto written = writePreserving(edited, target, &imported.receipt);
     ASSERT_TRUE(written.ok());
     auto check = MldDocumentImporter::importBytes(written.bytes);
     ASSERT_TRUE(check.ok());
@@ -1298,7 +1308,7 @@ TEST(MldTextureBindings, EntryEditsModelReplacementAndAbsentListsStayIndependent
     const auto* model = std::get_if<std::shared_ptr<const spice::modeling::ModelDocument>>(&check.document->objects[0].payload);
     ASSERT_NE(model, nullptr); EXPECT_EQ((*model)->root()->position.x, 19.0F);
     edited.objects[0].textureList.reset();
-    written = MldDocumentWriter::write(edited, target, &imported.receipt);
+    written = writePreserving(edited, target, &imported.receipt);
     ASSERT_TRUE(written.ok());
     check = MldDocumentImporter::importBytes(written.bytes);
     EXPECT_FALSE(check.document->objects[0].textureList.has_value());
@@ -1310,24 +1320,24 @@ TEST(MldTextureBindings, PreservesEmptyListsAndRejectsInvalidReferencesBeforeOut
     auto doc = makeTextureBindingDocument(Endian::Little);
     const MldWriteTarget target{MldPlatform::Dreamcast, MldWrapper::Raw};
     doc.textureLists[1].names.clear();
-    auto written = MldDocumentWriter::write(doc, target);
+    auto written = writePreserving(doc, target);
     ASSERT_TRUE(written.ok());
     const auto check = MldDocumentImporter::importBytes(written.bytes);
     ASSERT_TRUE(check.ok());
     ASSERT_TRUE(check.document->objects[0].textureList.has_value());
     EXPECT_EQ(MldTextureResolver::resolveObjectTexture(*check.document, check.document->objects[0].id, 0U).status, MldTextureBindingStatus::SlotOutOfRange);
     doc.objects[0].textureList = MldTextureListId{999U};
-    EXPECT_TRUE(MldDocumentWriter::write(doc, target).bytes.empty());
+    EXPECT_TRUE(writePreserving(doc, target).bytes.empty());
     doc.objects[0].textureList = MldTextureListId{2U};
     doc.textureArchives[0].textures[1].id = doc.textureArchives[0].textures[0].id;
-    EXPECT_TRUE(MldDocumentWriter::write(doc, target).bytes.empty());
+    EXPECT_TRUE(writePreserving(doc, target).bytes.empty());
     auto native = MldParser{}.parseFile(written.bytes);
     const auto address = native.entries[0].entry.objectAddresses->values[0];
     writeU32(written.bytes, address + 8U, 0x7FFFFFF0U, Endian::Little);
     const auto malformed = MldDocumentImporter::importBytes(written.bytes);
     ASSERT_TRUE(malformed.ok());
     EXPECT_EQ(MldTextureResolver::resolveObjectTexture(*malformed.document, malformed.document->objects[0].id, 0U).status, MldTextureBindingStatus::InvalidList);
-    EXPECT_TRUE(MldDocumentWriter::write(*malformed.document, target, &malformed.receipt).bytes.empty());
+    EXPECT_TRUE(writePreserving(*malformed.document, target, &malformed.receipt).bytes.empty());
 }
 
 TEST(MldTextureBindings, EqualNamesStayIndependentAndArchiveSizeCanChange) {
@@ -1335,7 +1345,7 @@ TEST(MldTextureBindings, EqualNamesStayIndependentAndArchiveSizeCanChange) {
     const MldWriteTarget target{MldPlatform::Dreamcast, MldWrapper::Raw};
     auto doc = makeTextureBindingDocument(Endian::Little);
     doc.textureLists[1].names = doc.textureLists[0].names;
-    auto written = MldDocumentWriter::write(doc, target);
+    auto written = writePreserving(doc, target);
     ASSERT_TRUE(written.ok());
     auto imported = MldDocumentImporter::importBytes(written.bytes);
     ASSERT_TRUE(imported.ok());
@@ -1348,7 +1358,7 @@ TEST(MldTextureBindings, EqualNamesStayIndependentAndArchiveSizeCanChange) {
     edited.textureArchives[0].textures.push_back(added);
     auto entryList = std::find_if(edited.textureLists.begin(), edited.textureLists.end(), [&](const auto& l) {return l.id == edited.entries[0].textureList;});
     entryList->names = {"added"};
-    written = MldDocumentWriter::write(edited, target, &imported.receipt);
+    written = writePreserving(edited, target, &imported.receipt);
     ASSERT_TRUE(written.ok());
     auto check = MldDocumentImporter::importBytes(written.bytes);
     ASSERT_TRUE(check.ok());
@@ -1357,13 +1367,13 @@ TEST(MldTextureBindings, EqualNamesStayIndependentAndArchiveSizeCanChange) {
     ASSERT_TRUE(binding.resolved()); EXPECT_EQ(binding.texture->width, 16U);
     EXPECT_EQ(MldTextureResolver::resolveObjectTexture(*check.document, check.document->objects[0].id, 0U).name, "entry");
     edited.textureArchives[0].textures.erase(edited.textureArchives[0].textures.begin() + 1);
-    written = MldDocumentWriter::write(edited, target, &imported.receipt);
+    written = writePreserving(edited, target, &imported.receipt);
     ASSERT_TRUE(written.ok());
     check = MldDocumentImporter::importBytes(written.bytes);
     EXPECT_EQ(check.document->textureArchives[0].textures.size(), 2U);
     // Removing an entry list does not remove the model's list, even when they matched.
     edited.entries[0].textureList.reset();
-    written = MldDocumentWriter::write(edited, target, &imported.receipt);
+    written = writePreserving(edited, target, &imported.receipt);
     ASSERT_TRUE(written.ok());
     check = MldDocumentImporter::importBytes(written.bytes);
     EXPECT_FALSE(check.document->entries[0].textureList.has_value());

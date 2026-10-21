@@ -2,6 +2,7 @@
 
 #include "Model/MldTextureArchiveModel.h"
 #include "Model/Types.h"
+#include "Model/MldNativeAsset.h"
 #include "../SpiceModeling/ModelDocument.h"
 #include "../SpiceModeling/MotionDocument.h"
 
@@ -61,6 +62,9 @@ struct MldEntry {
     std::vector<std::optional<MldMotionId>> motionSlots{};
     std::optional<MldTextureListId> textureList{};
     MldEntryListPresence presentEmptyLists{};
+    // Owned, uninterpreted entry bytes at native offsets 0x38..0x43.
+    std::array<std::uint8_t, 12U> nativeOpaqueBytes{};
+    bool sourceListsComplete{ true };
 };
 
 using MldObjectPayload = std::variant<std::shared_ptr<const modeling::ModelDocument>, MldOpaquePayload>;
@@ -70,6 +74,9 @@ struct MldObjectResource {
     MldObjectPayload payload{ MldOpaquePayload{} };
     // Independent of any owning entry's texture list.
     std::optional<MldTextureListId> textureList{};
+    // Bounded source layout, normalized to the preserved payload at offset zero.
+    std::optional<model::MldNativeAssetSource> nativeSource{};
+    std::optional<spice::root::Endian> wrapperEndian{};
 };
 
 struct MldMotionVariant {
@@ -87,6 +94,7 @@ using MldMotionPayload = std::variant<MldDecodedMotion, MldOpaquePayload>;
 struct MldMotionResource {
     MldMotionId id{};
     MldMotionPayload payload{ MldOpaquePayload{} };
+    std::optional<model::MldNativeAssetSource> nativeSource{};
 };
 
 struct MldGrndCell {

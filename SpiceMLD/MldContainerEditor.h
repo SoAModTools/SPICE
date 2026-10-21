@@ -15,12 +15,42 @@ struct MldObjectPackage {
     MldObjectPayload payload{};
     std::optional<MldTextureList> textureList{};
     std::vector<MldTexture> textures{};
+    std::optional<model::MldNativeAssetSource> nativeSource{};
+    std::optional<spice::root::Endian> wrapperEndian{};
+};
+
+// A detached snapshot. Native documents are immutable and retain their own bytes
+// and motion interpretations; no source receipt or source lifetime is required.
+class MldEntryPackage {
+public:
+    [[nodiscard]] const MldEntry& entry() const noexcept { return contents_.entries.front(); }
+private:
+    MldEntryPackage() = default;
+    MldDocument contents_{};
+    friend class MldContainerEditor;
+};
+
+struct MldEntryPackageResult {
+    std::optional<MldEntryPackage> package{};
+    std::vector<MldDocumentDiagnostic> diagnostics{};
+    [[nodiscard]] bool ok() const noexcept { return package.has_value(); }
+};
+
+struct MldEntryImportOptions {
+    // Native identifiers are preserved unless explicitly replaced by the user.
+    std::optional<std::uint32_t> entryId{};
+    std::optional<std::int32_t> tableId{};
 };
 
 // Edits entry assignments. Appending or replacing always creates a new asset
 // identity; other entries keep their selected resource and dependencies.
 class MldContainerEditor {
 public:
+    [[nodiscard]] static MldEntryPackageResult packageEntry(
+        const MldDocument& document, MldEntryId entry);
+    [[nodiscard]] static MldContainerEditResult<MldEntryId> importEntry(
+        MldDocument& document, const MldEntryPackage& package, std::size_t position,
+        const MldEntryImportOptions& options = {});
     [[nodiscard]] static MldContainerEditResult<MldEntryId> insertEntry(
         MldDocument& document, MldEntry entry, std::size_t position);
     [[nodiscard]] static MldContainerEditResult<MldEntryId> removeEntry(

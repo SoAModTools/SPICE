@@ -14,6 +14,9 @@ struct MldWriteOptions {
     std::optional<model::TargetPlatform> platform{};
     std::optional<bool> compressAklz{};
     bool rejectUnknownPointerRelocations = true;
+    // This low-level writer never converts native Ninja units. True means the
+    // caller has already prepared their bytes for the requested target.
+    bool nativeUnitsPreparedForTarget = false;
 };
 
 struct MldWriteLayoutRecord {
