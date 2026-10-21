@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace spice::gvm::decoding {
@@ -370,12 +371,48 @@ void drawGlyph(model::RgbaImage& image,
 
 } // namespace
 
+std::optional<std::size_t> encodedLevelSize(const model::TextureFormat format,
+    const std::uint32_t width, const std::uint32_t height) {
+    std::size_t bw = 4, bh = 4, bytes = 32;
+    switch (format) {
+    case model::TextureFormat::I4: case model::TextureFormat::CI4:
+    case model::TextureFormat::CMPR: bw = bh = 8; break;
+    case model::TextureFormat::I8: case model::TextureFormat::IA4:
+    case model::TextureFormat::CI8: bw = 8; break;
+    case model::TextureFormat::RGBA8: bytes = 64; break;
+    case model::TextureFormat::IA8: case model::TextureFormat::RGB565:
+    case model::TextureFormat::RGB5A3: case model::TextureFormat::CI14X2: break;
+    default: return std::nullopt;
+    }
+    if (!width || !height) return std::nullopt;
+    const auto x = (static_cast<std::size_t>(width) - 1) / bw + 1;
+    const auto y = (static_cast<std::size_t>(height) - 1) / bh + 1;
+    if (x > std::numeric_limits<std::size_t>::max() / y / bytes) return std::nullopt;
+    return x * y * bytes;
+}
+
 model::RgbaImage decodeBaseLevel(const model::GvrTexture& texture, std::vector<std::string>& diagnostics) {
     model::RgbaImage image{};
     image.width = texture.width;
     image.height = texture.height;
     if (image.width == 0U || image.height == 0U) {
         diagnostics.push_back("GVR decode failed: missing texture dimensions.");
+        return {};
+    }
+
+    const auto size = encodedLevelSize(texture.textureFormat, image.width, image.height);
+    if (!size || texture.imageData.size() < *size ||
+        static_cast<std::size_t>(image.width) > std::numeric_limits<std::size_t>::max() / image.height / 4U) {
+        diagnostics.push_back("GVR decode failed: unsupported format or truncated level storage.");
+        return {};
+    }
+    const std::size_t paletteEntries = texture.textureFormat == model::TextureFormat::CI4 ? 16U :
+        texture.textureFormat == model::TextureFormat::CI8 ? 256U :
+        texture.textureFormat == model::TextureFormat::CI14X2 ? 16384U : 0U;
+    if (paletteEntries && (texture.paletteData.size() < paletteEntries * 2U ||
+        (texture.paletteFormat != model::PaletteFormat::IA8 && texture.paletteFormat != model::PaletteFormat::RGB565 &&
+         texture.paletteFormat != model::PaletteFormat::RGB5A3))) {
+        diagnostics.push_back("GVR decode failed: missing, truncated or unsupported palette.");
         return {};
     }
 

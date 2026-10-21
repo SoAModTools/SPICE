@@ -10,6 +10,7 @@ namespace spice::mld {
 struct MldDocumentWriteResult {
     std::vector<std::uint8_t> bytes{};
     std::vector<MldDocumentDiagnostic> diagnostics{};
+    std::vector<MldTexturePreparationReport> textures{};
     [[nodiscard]] bool ok() const noexcept;
 };
 

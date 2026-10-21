@@ -4,6 +4,7 @@
 #include "MldDocument.h"
 #include "MldContainerEditor.h"
 #include "MldTextureResolver.h"
+#include "MldTexturePreparation.h"
 #include "Patching/EncounterPatcher.h"
 #include "MldDocumentImporter.h"
 #include "MldMotionFrameProjector.h"

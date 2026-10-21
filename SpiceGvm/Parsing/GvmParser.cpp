@@ -305,6 +305,28 @@ struct HeaderCandidate {
     return candidates.front();
 }
 
+struct BoundedGvrHeader {
+    std::size_t offset = 0;
+    std::optional<std::uint32_t> globalIndex;
+};
+
+std::optional<BoundedGvrHeader> boundedGvrHeader(const std::span<const std::uint8_t> bytes) {
+    BoundedGvrHeader header;
+    auto& at = header.offset;
+    while (readU32BE(bytes, at) == tagGcix || readU32BE(bytes, at) == tagGbix) {
+        const auto size = readU32LE(bytes, at + 4U);
+        if (!size || *size < 4U || bytes.size() - at < 8U || *size > bytes.size() - at - 8U || header.globalIndex)
+            return std::nullopt;
+        header.globalIndex = readU32BE(bytes, at + 8U);
+        at += std::size_t{8U} + *size;
+    }
+    if (bytes.size() - at < 16U || readU32BE(bytes, at) != tagGvrt ||
+        readU32LE(bytes, at + 4U) != bytes.size() - at - 8U ||
+        !readU16BE(bytes, at + 12U).value_or(0) || !readU16BE(bytes, at + 14U).value_or(0))
+        return std::nullopt;
+    return header;
+}
+
 void decodeOrFallback(model::GvrTexture& texture) {
     std::vector<std::string> decodeDiagnostics{};
     auto decoded = decoding::decodeBaseLevel(texture, decodeDiagnostics);
@@ -408,6 +430,75 @@ model::GvrTexture parseGvrTexture(std::span<const std::uint8_t> bytes,
     }
     return out;
 }
+
+model::GvrMipResult decodeGvrMipChain(const std::span<const std::uint8_t> bytes,
+    const GvrMipOptions& options) {
+    model::GvrMipResult result;
+    const auto fail = [&](const char* code, const std::size_t offset, const std::size_t size, const char* text) {
+        result.valid = false;
+        result.levels.clear();
+        result.diagnostics.push_back({code, {offset, size}, text});
+        return result;
+    };
+    const auto header = boundedGvrHeader(bytes);
+    if (!header) return fail("gvr.header", 0, bytes.size(), "Expected one bounded canonical GVRT, optionally preceded by a global-index chunk.");
+    const auto at = header->offset;
+    result.hasGlobalIndex = header->globalIndex.has_value();
+    result.globalIndex = header->globalIndex.value_or(0);
+    const auto flags = bytes[at + 10U];
+    result.hasMipmaps = (flags & 1U) != 0;
+    result.textureFormat = mapGvrDataFormat(bytes[at + 11U]);
+    std::uint32_t width = *readU16BE(bytes, at + 12U), height = *readU16BE(bytes, at + 14U);
+    if (!decoding::encodedLevelSize(result.textureFormat, width, height))
+        return fail("gvr.format_dimensions", at + 11U, 5U, "Unsupported texture format or empty dimensions.");
+    std::size_t cursor = at + 16U;
+    std::vector<std::uint8_t> palette;
+    if (usesPalette(result.textureFormat)) {
+        const auto paletteBytes = paletteEntryCount(result.textureFormat) * 2U;
+        result.paletteFormat = options.useExternalPalette ? options.externalPaletteFormat :
+            static_cast<model::PaletteFormat>(flags >> 4U);
+        if (result.paletteFormat != model::PaletteFormat::IA8 && result.paletteFormat != model::PaletteFormat::RGB565 &&
+            result.paletteFormat != model::PaletteFormat::RGB5A3)
+            return fail("gvr.palette_format", at + 10U, 1U, "Unsupported palette format; no fallback color is used.");
+        const auto source = options.useExternalPalette ? options.externalPalette : bytes.subspan(cursor);
+        if (source.size() < paletteBytes || (options.useExternalPalette && source.size() != paletteBytes))
+            return fail("gvr.palette_required", cursor, options.useExternalPalette ? 0U : source.size(),
+                "A complete explicitly selected source palette is required.");
+        palette.assign(source.begin(), source.begin() + static_cast<std::ptrdiff_t>(paletteBytes));
+        if (!options.useExternalPalette) {
+            result.paletteRange = {cursor, paletteBytes};
+            cursor += paletteBytes;
+        }
+    }
+    while (true) {
+        const auto count = *decoding::encodedLevelSize(result.textureFormat, width, height);
+        if (count > bytes.size() - cursor)
+            return fail("gvr.truncated_level", cursor, bytes.size() - cursor, "Authored mip level storage is truncated.");
+        model::GvrTexture view;
+        view.textureFormat = result.textureFormat;
+        view.paletteFormat = result.paletteFormat;
+        view.paletteData = palette;
+        view.width = static_cast<std::uint16_t>(width);
+        view.height = static_cast<std::uint16_t>(height);
+        view.imageData.assign(bytes.begin() + static_cast<std::ptrdiff_t>(cursor),
+            bytes.begin() + static_cast<std::ptrdiff_t>(cursor + count));
+        std::vector<std::string> diagnostics;
+        auto image = decoding::decodeBaseLevel(view, diagnostics);
+        if (image.rgba8.empty()) return fail("gvr.decode", cursor, count, "Strict authored level decoding failed.");
+        result.levels.push_back({{cursor, count}, std::move(image)});
+        cursor += count;
+        if (cursor == bytes.size()) break;
+        if (!result.hasMipmaps || (width == 1U && height == 1U))
+            return fail("gvr.trailing_storage", cursor, bytes.size() - cursor, "Unexplained data follows the declared image levels.");
+        width = std::max(1U, width / 2U);
+        height = std::max(1U, height / 2U);
+    }
+    result.completeChain = !result.hasMipmaps || (width == 1U && height == 1U);
+    result.valid = true;
+    return result;
+}
+
+bool isBoundedGvrTexture(const std::span<const std::uint8_t> bytes) { return boundedGvrHeader(bytes).has_value(); }
 
 model::GvmArchive parseGvmArchive(std::span<const std::uint8_t> bytes,
     const std::size_t startOffset,

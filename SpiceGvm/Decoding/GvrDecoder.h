@@ -4,6 +4,9 @@
 
 namespace spice::gvm::decoding {
 
+[[nodiscard]] std::optional<std::size_t> encodedLevelSize(model::TextureFormat format,
+    std::uint32_t width, std::uint32_t height);
+
 [[nodiscard]] model::RgbaImage decodeBaseLevel(const model::GvrTexture& texture,
     std::vector<std::string>& diagnostics);
 

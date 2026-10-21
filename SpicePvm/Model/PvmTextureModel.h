@@ -64,6 +64,9 @@ struct PvrMipLevel {
     std::uint32_t height = 0;
     ByteRange sourceRange;
     RgbaImage image;
+    // VQ's logical 1x1 color comes from codebook entry zero. Its preceding
+    // index-stream byte is SDK dummy storage, not an authored index.
+    bool codebookDerived = false;
 };
 
 struct PvrTexture {

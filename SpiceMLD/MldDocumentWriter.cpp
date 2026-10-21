@@ -179,6 +179,7 @@ struct EncodedObject {
 struct PreparedResources {
     std::map<MldObjectId, EncodedObject> objects;
     std::map<MldMotionId, std::vector<std::uint8_t>> motions;
+    std::map<MldTextureId, MldTexture> textures;
 };
 
 [[nodiscard]] bool matchesNativeTextureList(const std::vector<std::uint8_t>& bytes,
@@ -357,7 +358,8 @@ struct PreparedResources {
 }
 
 [[nodiscard]] std::optional<PreparedResources> prepareResources(const MldDocument& document,
-    const MldWriteTarget& target, std::vector<MldDocumentDiagnostic>& diagnostics) {
+    const MldWriteTarget& target, std::vector<MldDocumentDiagnostic>& diagnostics,
+    std::vector<MldTexturePreparationReport>& textureReports) {
     PreparedResources prepared;
     const auto endian = target.platform == MldPlatform::Dreamcast ? spice::root::Endian::Little : spice::root::Endian::Big;
     std::set<MldObjectId> objects;
@@ -387,6 +389,16 @@ struct PreparedResources {
             if (!bytes) return std::nullopt;
         }
         prepared.motions.emplace(id, std::move(*bytes));
+    }
+    for (const auto& archive : document.textureArchives) for (const auto& texture : archive.textures) {
+        const auto override = target.textureOverrides.find(texture.id);
+        auto converted = MldTexturePreparer::prepare(texture, target.platform,
+            override == target.textureOverrides.end() ? target.textureOptions : override->second);
+        for (const auto& diagnostic : converted.diagnostics)
+            diagnostics.push_back({diagnostic.severity, "Texture " + texture.name + " [" + diagnostic.code + "]: " + diagnostic.message});
+        textureReports.push_back(std::move(converted.report));
+        if (!converted.ok()) return std::nullopt;
+        prepared.textures.emplace(texture.id, std::move(*converted.texture));
     }
     return prepared;
 }
@@ -536,37 +548,40 @@ struct PreparedResources {
                 archive.tableOffset = address;
                 archive.archiveStartOffset = address;
                 archive.archiveEndOffset = address;
-                for (const auto& texture : resource->textures) archive.entries.push_back({
-                    .status = model::MldResourceStatus::Complete,
-                    .archiveTextureIndex = static_cast<std::uint32_t>(archive.entries.size()),
-                    .encoding = texture.encoding,
-                    .rawRecordWord0 = texture.nativeRecordWords[0],
-                    .rawRecordWord1 = texture.nativeRecordWords[1],
-                    .declaredBlockSize = static_cast<std::uint32_t>(texture.encodedBytes.size() + texture.trailingBlockBytes.size()),
-                    .alignmentPrefixBytes = texture.alignmentPrefixBytes,
-                    .trailingBlockBytes = texture.trailingBlockBytes,
-                    .hasGlobalIndex = texture.hasGlobalIndex,
-                    .globalIndex = texture.globalIndex,
-                    .textureName = texture.name,
-                    .pixelFormat = texture.pixelFormat,
-                    .dataFormat = texture.dataFormat,
-                    .sourceFormat = texture.format,
-                    .sourcePaletteFormat = texture.paletteFormat,
-                    .hasMipmaps = texture.hasMipmaps,
-                    .hasInternalPalette = texture.hasInternalPalette,
-                    .width = texture.width,
-                    .height = texture.height,
-                    .encodedData = texture.encodedBytes,
-                    .decoded = texture.decoded,
-                    .rgba8 = texture.rgba8,
-                });
+                for (const auto& selected : resource->textures) {
+                    const auto& texture = prepared.textures.at(selected.id);
+                    archive.entries.push_back({
+                        .status = model::MldResourceStatus::Complete,
+                        .archiveTextureIndex = static_cast<std::uint32_t>(archive.entries.size()),
+                        .encoding = texture.encoding,
+                        .rawRecordWord0 = texture.nativeRecordWords[0],
+                        .rawRecordWord1 = texture.nativeRecordWords[1],
+                        .declaredBlockSize = static_cast<std::uint32_t>(texture.encodedBytes.size() + texture.trailingBlockBytes.size()),
+                        .alignmentPrefixBytes = texture.alignmentPrefixBytes,
+                        .trailingBlockBytes = texture.trailingBlockBytes,
+                        .hasGlobalIndex = texture.hasGlobalIndex,
+                        .globalIndex = texture.globalIndex,
+                        .textureName = texture.name,
+                        .pixelFormat = texture.pixelFormat,
+                        .dataFormat = texture.dataFormat,
+                        .sourceFormat = texture.format,
+                        .sourcePaletteFormat = texture.paletteFormat,
+                        .hasMipmaps = texture.hasMipmaps,
+                        .hasInternalPalette = texture.hasInternalPalette,
+                        .width = texture.width,
+                        .height = texture.height,
+                        .encodedData = texture.encodedBytes,
+                        .decoded = texture.decoded,
+                        .rgba8 = texture.rgba8,
+                    });
+                }
                 const auto bytes = exporting::detail::encodeTextureArchive(archive, file.endian, address);
                 if (bytes.empty() || appendAligned(file.decodedBytes, bytes, alignment)
                     == std::numeric_limits<std::uint32_t>::max()) { ok = false; return; }
-                archive.archiveEndOffset = address + bytes.size();
+                archive.archiveEndOffset = static_cast<std::uint32_t>(address + bytes.size());
                 file.textureArchive = std::move(archive);
                 textureArchiveAddress = static_cast<std::uint32_t>(address);
-                noteResource(address);
+                noteResource(static_cast<std::uint32_t>(address));
             } else if constexpr (std::is_same_v<Id, MldOpaqueMemberId>) {
                 const auto* member = findById(document.opaqueMembers, id);
                 if (!member) { ok = false; return; }
@@ -697,7 +712,7 @@ struct PreparedResources {
         const auto& current = document.textureArchives.front().textures;
         if (old.size() != current.size()) return false;
         for (std::size_t i = 0; i < old.size(); ++i)
-            if (old[i].encodedDataSize != current[i].encodedBytes.size()) return false;
+            if (old[i].encodedDataSize != prepared.textures.at(current[i].id).encodedBytes.size()) return false;
     }
     return true;
 }
@@ -725,9 +740,9 @@ MldDocumentWriteResult MldDocumentWriter::write(
     const auto validation = MldDocumentValidator::validate(document, target, receipt);
     result.diagnostics = validation.diagnostics;
     if (!validation.ok()) return result;
-    const auto prepared = prepareResources(document, target, result.diagnostics);
+    const auto prepared = prepareResources(document, target, result.diagnostics, result.textures);
     if (!prepared) {
-        result.diagnostics.push_back({ MldDiagnosticSeverity::Error, "Failed to prepare selected native MLD resources." });
+        result.diagnostics.push_back({ MldDiagnosticSeverity::Error, "Failed to prepare selected native MLD resources or textures." });
         return result;
     }
     if (target.layout == MldContainerLayout::Rebuild || receipt == nullptr || !receipt->state_
@@ -940,7 +955,8 @@ MldDocumentWriteResult MldDocumentWriter::write(
         const auto& sourceTextures = document.textureArchives.front().textures;
         const auto originalEntries = output.textureArchive->entries;
         output.textureArchive->entries.clear();
-        for (const auto& source : sourceTextures) {
+        for (const auto& selected : sourceTextures) {
+            const auto& source = prepared->textures.at(selected.id);
             model::MldTextureEntry destination{};
             if (source.id.value > 0U && source.id.value <= originalEntries.size())
                 destination = originalEntries[static_cast<std::size_t>(source.id.value - 1U)];
@@ -952,7 +968,7 @@ MldDocumentWriteResult MldDocumentWriter::write(
             destination.textureName = source.name;
             destination.encodedData = source.encodedBytes;
             destination.encodedDataSize = source.encodedBytes.size();
-            destination.declaredBlockSize = static_cast<std::uint32_t>(source.encodedBytes.size());
+            destination.declaredBlockSize = static_cast<std::uint32_t>(source.encodedBytes.size() + source.trailingBlockBytes.size());
             destination.hasGlobalIndex = source.hasGlobalIndex;
             destination.globalIndex = source.globalIndex;
             destination.pixelFormat = source.pixelFormat;

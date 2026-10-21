@@ -105,6 +105,7 @@
     <ClInclude Include="MldMotionListProjection.h" />
     <ClInclude Include="MldDocumentValidator.h" />
     <ClInclude Include="MldDocumentWriter.h" />
+    <ClInclude Include="MldTexturePreparation.h" />
     <ClInclude Include="Internal\MldDocumentReceiptState.h" />
     <ClInclude Include="Internal\MldGroundDocumentConversion.h" />
     <ClInclude Include="Internal\MldSha256.h" />
@@ -154,6 +155,7 @@
     <ClCompile Include="MldMotionListProjection.cpp" />
     <ClCompile Include="MldDocumentValidator.cpp" />
     <ClCompile Include="MldDocumentWriter.cpp" />
+    <ClCompile Include="MldTexturePreparation.cpp" />
     <ClCompile Include="MldContainerEditor.cpp" />
     <ClCompile Include="Internal\MldSha256.cpp" />
     <ClCompile Include="Internal\MldNativeAssetLayout.cpp" />

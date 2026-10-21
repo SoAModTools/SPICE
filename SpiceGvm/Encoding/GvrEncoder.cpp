@@ -445,8 +445,10 @@ void appendCmprSubblock(std::vector<std::uint8_t>& out,
     } else if (c0 <= c1) {
         std::swap(c0, c1);
         if (c0 <= c1) {
-            c0 = 0xFFFFU;
-            c1 = 0U;
+            // Keep a constant block's authored color as an endpoint. Replacing
+            // equal endpoints with black/white destroys saturated solid mips.
+            if (c0 == 0U) c0 = 1U;
+            else c1 = static_cast<std::uint16_t>(c0 - 1U);
         }
     }
 
@@ -537,11 +539,11 @@ struct IndexedPalette {
     model::PaletteFormat format = model::PaletteFormat::None;
 };
 
-IndexedPalette buildPalette(const model::RgbaImage& image,
+IndexedPalette buildPalette(const std::span<const model::RgbaImage> images,
     const model::PaletteFormat format,
     const std::size_t capacity) {
     std::map<std::uint16_t, std::size_t> counts{};
-    for (std::uint32_t y = 0; y < image.height; ++y) {
+    for (const auto& image : images) for (std::uint32_t y = 0; y < image.height; ++y) {
         for (std::uint32_t x = 0; x < image.width; ++x) {
             ++counts[packPaletteEntry(pixelAt(image, x, y), format)];
         }
@@ -687,7 +689,7 @@ std::uint8_t paletteFlagBits(const model::PaletteFormat format) {
 }
 
 std::uint8_t rawFlagsFor(const EncodeOptions& options) {
-    std::uint8_t flags = options.generateMipmaps ? 0x01U : 0x00U;
+    std::uint8_t flags = (options.generateMipmaps || options.mipmapped) ? 0x01U : 0x00U;
     if (usesPalette(options.textureFormat)) {
         flags = static_cast<std::uint8_t>(flags | paletteFlagBits(options.paletteFormat));
         if (options.textureFormat == model::TextureFormat::CI4) {
@@ -697,7 +699,7 @@ std::uint8_t rawFlagsFor(const EncodeOptions& options) {
     return flags;
 }
 
-std::vector<std::uint8_t> encodeImageLevels(const std::vector<model::RgbaImage>& levels,
+std::vector<std::uint8_t> encodeImageLevels(const std::span<const model::RgbaImage> levels,
     const EncodeOptions& options,
     const IndexedPalette* palette) {
     std::vector<std::uint8_t> out{};
@@ -769,6 +771,26 @@ std::vector<std::uint8_t> encodeImageLevels(const std::vector<model::RgbaImage>&
 
 std::vector<std::uint8_t> encodeGvr(const model::RgbaImage& image, const EncodeOptions& options) {
     validateImage(image);
+    const auto levels = makeMipChain(image, options.generateMipmaps);
+    auto supplied = options;
+    supplied.generateMipmaps = false;
+    auto bytes = encodeGvr(std::span<const model::RgbaImage>(levels), supplied);
+    // Retain the caller's explicit mip flag for the degenerate 1x1 chain.
+    if (options.generateMipmaps) bytes[(options.hasGlobalIndex ? 16U : 0U) + 10U] |= 1U;
+    return bytes;
+}
+
+std::vector<std::uint8_t> encodeGvr(const std::span<const model::RgbaImage> levels, const EncodeOptions& options) {
+    if (levels.empty() || options.generateMipmaps)
+        throw std::runtime_error("supplied GVR levels require nonempty input and disabled mip generation");
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+        validateImage(levels[i]);
+        if (i && ((levels[i-1].width == 1 && levels[i-1].height == 1) ||
+            levels[i].width != std::max(1U, levels[i-1].width / 2U) ||
+            levels[i].height != std::max(1U, levels[i-1].height / 2U)))
+            throw std::runtime_error("supplied GVR levels must halve dimensions in largest-first order");
+    }
+    const auto& image = levels.front();
 
     std::vector<std::uint8_t> out{};
     if (options.hasGlobalIndex) {
@@ -778,12 +800,11 @@ std::vector<std::uint8_t> encodeGvr(const model::RgbaImage& image, const EncodeO
         appendU32BE(out, 0U);
     }
 
-    const auto levels = makeMipChain(image, options.generateMipmaps);
     IndexedPalette palette{};
     const IndexedPalette* palettePtr = nullptr;
     std::vector<std::uint8_t> paletteData{};
     if (usesPalette(options.textureFormat)) {
-        palette = buildPalette(image, options.paletteFormat, paletteCapacity(options.textureFormat));
+        palette = buildPalette(levels, options.paletteFormat, paletteCapacity(options.textureFormat));
         palettePtr = &palette;
         paletteData.reserve(palette.entries.size() * 2U);
         for (const auto entry : palette.entries) {
@@ -792,12 +813,14 @@ std::vector<std::uint8_t> encodeGvr(const model::RgbaImage& image, const EncodeO
     }
 
     const auto imageData = encodeImageLevels(levels, options, palettePtr);
+    if (imageData.size() > std::numeric_limits<std::uint32_t>::max() - 8U - paletteData.size())
+        throw std::runtime_error("GVR levels exceed the native chunk size field");
     const auto payloadSize = static_cast<std::uint32_t>(8U + paletteData.size() + imageData.size());
     appendTag(out, 'G', 'V', 'R', 'T');
     appendU32LE(out, payloadSize);
     out.push_back(0U);
     out.push_back(0U);
-    out.push_back(rawFlagsFor(options));
+    out.push_back(static_cast<std::uint8_t>(rawFlagsFor(options) | (levels.size() > 1U ? 1U : 0U)));
     out.push_back(rawDataFormatFor(options.textureFormat));
     appendU16BE(out, static_cast<std::uint16_t>(image.width));
     appendU16BE(out, static_cast<std::uint16_t>(image.height));

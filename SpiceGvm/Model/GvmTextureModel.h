@@ -36,6 +36,37 @@ struct RgbaImage {
     std::vector<std::uint8_t> rgba8{};
 };
 
+struct TextureByteRange {
+    std::size_t offset = 0;
+    std::size_t size = 0;
+};
+
+struct GvrMipLevel {
+    TextureByteRange sourceRange{};
+    RgbaImage image{};
+};
+
+struct GvrMipDiagnostic {
+    std::string code;
+    TextureByteRange sourceRange{};
+    std::string message;
+};
+
+// Strict conversion input, separate from the browsing parser and its fallback
+// image. Levels are largest first. A bounded partial chain is explicit.
+struct GvrMipResult {
+    bool valid = false;
+    bool completeChain = false;
+    bool hasMipmaps = false;
+    bool hasGlobalIndex = false;
+    std::uint32_t globalIndex = 0;
+    TextureFormat textureFormat = TextureFormat::Unknown;
+    PaletteFormat paletteFormat = PaletteFormat::None;
+    TextureByteRange paletteRange{};
+    std::vector<GvrMipLevel> levels;
+    std::vector<GvrMipDiagnostic> diagnostics;
+};
+
 struct GvrTexture {
     std::size_t sourceOffset = 0;
     std::size_t sourceSize = 0;

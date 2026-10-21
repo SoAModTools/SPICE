@@ -10,6 +10,8 @@
 
 namespace spice::pvm::encoding {
 
+enum class VqQuality { MedianCut, MostFrequent };
+
 struct PvrEncodeOptions {
     model::PixelFormat pixelFormat = model::PixelFormat::Argb4444;
     model::DataLayout dataLayout = model::DataLayout::Twiddled;
@@ -19,6 +21,7 @@ struct PvrEncodeOptions {
     std::vector<std::uint8_t> gbixTrailingBytes = std::vector<std::uint8_t>(4U, 0U);
     std::array<std::uint8_t, 2> pvrtUnknownHeader{};
     bool alignVqMipmapsTo32Bytes = true;
+    VqQuality vqQuality = VqQuality::MedianCut;
 };
 
 struct PvrEncodeResult {

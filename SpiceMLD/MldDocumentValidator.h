@@ -1,7 +1,9 @@
 #pragma once
 
 #include "MldDocumentImporter.h"
+#include "MldTexturePreparation.h"
 
+#include <map>
 #include <vector>
 
 namespace spice::mld {
@@ -17,6 +19,8 @@ struct MldWriteTarget {
     // MatchTarget converts bounded Ninja units. Preserve explicitly retains their
     // source encoding and does not claim cross-platform native conversion.
     MldNativeWriteMode nativeMode{ MldNativeWriteMode::MatchTarget };
+    MldTexturePreparationOptions textureOptions{};
+    std::map<MldTextureId, MldTexturePreparationOptions> textureOverrides{};
 };
 
 enum class MldWriteReadiness { Invalid, Ready };

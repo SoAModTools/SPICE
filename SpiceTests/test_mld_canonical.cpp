@@ -953,7 +953,7 @@ TEST(MldNativePreparation, ConflictingMotionInterpretationsReturnNoBytes) {
     EXPECT_NE(entryDiagnostics(output).find("native target preparation failed"), std::string::npos);
 }
 
-TEST(MldEntryImport, TexturesRemainExactAndWrongTargetEncodingIsNotTranscoded) {
+TEST(MldEntryImport, TexturesRemainExactAndTranscodingCanBeDisabled) {
     using namespace spice::mld;
     auto source = entryTransferDocument(Endian::Big);
     spice::gvm::model::RgbaImage image{.width = 4U, .height = 4U, .rgba8 = std::vector<std::uint8_t>(64U, 0xACU)};
@@ -980,9 +980,20 @@ TEST(MldEntryImport, TexturesRemainExactAndWrongTargetEncodingIsNotTranscoded) {
     EXPECT_EQ(check.document->textureArchives.front().textures.front().encodedBytes, gvr);
     EXPECT_EQ(destination.entries.front().textureList == destination.objects.front().textureList,
         imported.document->entries.front().textureList == imported.document->objects.front().textureList);
-    const auto failed = MldDocumentWriter::write(destination, {MldPlatform::Dreamcast, MldWrapper::Raw});
+    MldWriteTarget disabled{MldPlatform::Dreamcast, MldWrapper::Raw};
+    disabled.textureOptions.allowTranscoding = false;
+    const auto failed = MldDocumentWriter::write(destination, disabled);
     EXPECT_FALSE(failed.ok()); EXPECT_TRUE(failed.bytes.empty());
-    EXPECT_NE(entryDiagnostics(failed).find("Texture encoding does not match"), std::string::npos);
+    EXPECT_NE(entryDiagnostics(failed).find("transcoding_disabled"), std::string::npos);
+    const auto converted = MldDocumentWriter::write(destination, {MldPlatform::Dreamcast, MldWrapper::Raw});
+    ASSERT_TRUE(converted.ok()) << entryDiagnostics(converted);
+    const auto target = MldDocumentImporter::importBytes(converted.bytes);
+    ASSERT_TRUE(target.ok()) << entryDiagnostics(target);
+    EXPECT_FALSE(target.document->entries.front().objectSlots.empty());
+    EXPECT_FALSE(target.document->entries.front().motionSlots.empty());
+    EXPECT_EQ(target.document->textureArchives.front().textures.front().encoding, model::MldTextureEncoding::Pvr);
+    EXPECT_EQ(target.document->entries.front().textureList == target.document->objects.front().textureList,
+        destination.entries.front().textureList == destination.objects.front().textureList);
     EXPECT_EQ(destination.textureArchives.front().textures.front().encodedBytes, gvr);
 }
 

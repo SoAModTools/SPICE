@@ -252,15 +252,8 @@ bool decodeVqLevel(
     image.pixels.resize(static_cast<std::size_t>(level.size) * level.size * 4);
 
     if (level.size == 1) {
-        const std::uint8_t index = texture.sourceBytes[localIndexOffset + level.offset];
-        if (index >= codebookEntries) {
-            error(result, texture.textureDataRange.offset +
-                    (localIndexOffset - (texture.textureDataRange.offset - texture.sourceRange.offset)) + level.offset,
-                "VQ index is outside the available codebook");
-            return false;
-        }
         writePixel(image, 0, 0,
-            decodeColor(readU16(texture.sourceBytes, localCodebookOffset + index * 8), texture.pixelFormat));
+            decodeColor(readU16(texture.sourceBytes, localCodebookOffset), texture.pixelFormat));
         return true;
     }
 
@@ -429,6 +422,13 @@ model::DecodeResult decodePvrTexture(const model::PvrTexture& texture)
         level.height = iterator->size;
         level.sourceRange = {globalIndexOffset + iterator->offset, iterator->byteSize};
         if (isVq(texture.dataLayout)) {
+            if (iterator->size == 1U) {
+                level.codebookDerived = true;
+                level.sourceRange = {texture.textureDataRange.offset, 2U};
+                if (texture.sourceBytes[localIndexOffset + iterator->offset] != 0U)
+                    result.diagnostics.push_back({model::DiagnosticSeverity::Warning,
+                        globalIndexOffset + iterator->offset, "Nonzero VQ dummy byte is not interpreted as an authored 1x1 index."});
+            }
             if (!decodeVqLevel(texture, localDataOffset, localIndexOffset,
                     codebookEntries, *iterator, level.image, result)) {
                 result.mipLevels.clear();

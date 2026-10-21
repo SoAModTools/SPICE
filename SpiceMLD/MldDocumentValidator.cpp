@@ -56,6 +56,8 @@ MldDocumentValidationResult MldDocumentValidator::validate(
         if (texture.name.size() > 32U || std::any_of(texture.name.begin(), texture.name.end(), [](unsigned char ch) { return ch < 32U || ch > 126U; }))
             error(result, "Texture archive name must fit a 32-byte ASCII field.");
     }
+    for (const auto& [id, options] : target.textureOverrides)
+        if (!textureIds.contains(id.value)) error(result, "Texture preparation override refers to a missing texture.");
     for (const auto& list : document.textureLists) {
         if (!list.complete) error(result, "An incomplete imported texture list cannot be encoded as a complete list.");
         if (list.names.size() > std::numeric_limits<std::uint32_t>::max())
@@ -123,7 +125,8 @@ MldDocumentValidationResult MldDocumentValidator::validate(
     }
     if (document.hasOpaqueContent() && target.layout != MldContainerLayout::Rebuild
         && receipt != nullptr && receipt->platform != target.platform) {
-        error(result, "Opaque MLD resources cannot be converted across platforms in this release.");
+        result.diagnostics.push_back({MldDiagnosticSeverity::Warning,
+            "Opaque MLD bytes are retained across platform preparation; unknown byte order and embedded references are not repaired."});
     }
     if (receipt != nullptr && receipt->state_) {
         const auto& state = *receipt->state_;
@@ -142,7 +145,9 @@ MldDocumentValidationResult MldDocumentValidator::validate(
             || receipt->wrapper != state.wrapper || receipt->endian != state.endian)
             error(result, "The import receipt does not match this document's source identity.");
     }
-    result.readiness = result.diagnostics.empty() ? MldWriteReadiness::Ready : MldWriteReadiness::Invalid;
+    result.readiness = std::any_of(result.diagnostics.begin(), result.diagnostics.end(), [](const auto& d) {
+        return d.severity == MldDiagnosticSeverity::Error;
+    }) ? MldWriteReadiness::Invalid : MldWriteReadiness::Ready;
     return result;
 }
 

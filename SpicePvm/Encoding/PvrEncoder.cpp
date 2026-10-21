@@ -281,7 +281,8 @@ struct QuantizedCodebook {
 };
 
 QuantizedCodebook quantizeVectors(
-    const std::vector<UniqueVector>& unique, const std::size_t targetEntries, const PixelFormat format)
+    const std::vector<UniqueVector>& unique, const std::size_t targetEntries, const PixelFormat format,
+    const VqQuality quality = VqQuality::MedianCut)
 {
     QuantizedCodebook result;
     if (unique.size() <= targetEntries) {
@@ -292,6 +293,29 @@ QuantizedCodebook quantizeVectors(
         }
         const PackedVector filler = result.entries.empty() ? PackedVector{} : result.entries.back();
         result.entries.resize(targetEntries, filler);
+        return result;
+    }
+
+    if (quality == VqQuality::MostFrequent) {
+        auto ranked = unique;
+        std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.count > b.count; });
+        for (std::size_t i = 0; i < targetEntries; ++i) result.entries.push_back(ranked[i].words);
+        for (const auto& item : unique) {
+            std::uint32_t bestDistance = std::numeric_limits<std::uint32_t>::max();
+            std::size_t best = 0;
+            for (std::size_t i = 0; i < result.entries.size(); ++i) {
+                std::uint32_t distance = 0;
+                for (std::size_t color = 0; color < 4; ++color) {
+                    const auto rgba = unpackColor(result.entries[i][color], format);
+                    for (std::size_t ch = 0; ch < 4; ++ch) {
+                        const int delta = int(rgba[ch]) - item.components[color * 4 + ch];
+                        distance += delta * delta;
+                    }
+                }
+                if (distance < bestDistance) { bestDistance = distance; best = i; }
+            }
+            result.indices.emplace(item.words, static_cast<std::uint8_t>(best));
+        }
         return result;
     }
 
@@ -399,15 +423,21 @@ PvrEncodeResult encodePvrTexture(
     const PvrEncodeOptions& options)
 {
     PvrEncodeResult result;
+    if (options.vqQuality != VqQuality::MedianCut && options.vqQuality != VqQuality::MostFrequent) {
+        addError(result, 0, "Unsupported VQ quality option");
+        return result;
+    }
     if (mipImages.empty()) {
         addError(result, 0, "At least one RGBA image is required to encode a PVR texture");
         return result;
     }
-    if (options.pixelFormat == PixelFormat::Unknown) {
+    if (options.pixelFormat != PixelFormat::Argb1555 && options.pixelFormat != PixelFormat::Rgb565 &&
+        options.pixelFormat != PixelFormat::Argb4444) {
         addError(result, 0, "Unknown PVR pixel formats cannot be encoded");
         return result;
     }
-    if (options.dataLayout == DataLayout::Unknown) {
+    if (!isTwiddled(options.dataLayout) && !isVq(options.dataLayout) &&
+        options.dataLayout != DataLayout::Rectangle && options.dataLayout != DataLayout::RectangleTwiddled) {
         addError(result, 0, "Unknown PVR data layouts cannot be encoded");
         return result;
     }
@@ -479,8 +509,17 @@ PvrEncodeResult encodePvrTexture(
 
     QuantizedCodebook codebook;
     if (isVq(options.dataLayout)) {
-        const auto unique = collectUniqueVectors(images, options.pixelFormat);
-        codebook = quantizeVectors(unique, codebookEntries, options.pixelFormat);
+        auto vectors = images;
+        const bool reserveSmallest = isMipmapped(options.dataLayout);
+        // SDK VQ has one dummy zero byte before the 2x2 indices. Reserve entry
+        // zero for the logical 1x1 color, rather than writing an index there.
+        if (reserveSmallest) vectors.pop_back();
+        const auto unique = collectUniqueVectors(vectors, options.pixelFormat);
+        codebook = quantizeVectors(unique, codebookEntries - (reserveSmallest ? 1U : 0U), options.pixelFormat, options.vqQuality);
+        if (reserveSmallest) {
+            for (auto& [vector, index] : codebook.indices) ++index;
+            codebook.entries.insert(codebook.entries.begin(), makeVector(images.back(), 0, 0, options.pixelFormat));
+        }
         for (const auto& vector : codebook.entries)
             for (const auto word : vector)
                 appendU16(payload, word);
@@ -511,7 +550,7 @@ PvrEncodeResult encodePvrTexture(
         const auto indices = std::max<std::size_t>(static_cast<std::size_t>(image.width) * image.height / 4U, 1U);
         std::vector<std::uint8_t> stream(indices, 0U);
         if (image.width == 1U) {
-            stream[0] = codebook.indices.at(makeVector(image, 0, 0, options.pixelFormat));
+            stream[0] = 0; // SDK dummy, not a mip index.
         } else {
             for (std::uint32_t y = 0; y < image.height; y += 2U) {
                 for (std::uint32_t x = 0; x < image.width; x += 2U) {
@@ -570,6 +609,9 @@ PvrEncodeResult encodePvrTexture(
     result.pvrtRange = {pvrtOffset, result.bytes.size() - pvrtOffset};
     result.textureDataRange = {textureDataOffset, payload.size()};
     result.codebookRange = {textureDataOffset + prefixSize, codebookBytes};
+    // Point the logical smallest level at its codebook color, not dummy bytes.
+    if (isVq(options.dataLayout) && isMipmapped(options.dataLayout) && !physical.empty())
+        physical.front() = {&images.back(), 0U, 2U};
     result.mipSourceRanges.reserve(physical.size());
     if (isMipmapped(options.dataLayout)) {
         for (auto iterator = physical.rbegin(); iterator != physical.rend(); ++iterator)
