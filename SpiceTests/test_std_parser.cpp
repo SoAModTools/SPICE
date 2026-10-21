@@ -15,6 +15,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <type_traits>
 
 namespace {
 
@@ -1100,7 +1101,7 @@ TEST(SpiceStdJsonExporter, SeparatesReceiptFromSemanticDocument) {
     ASSERT_TRUE(imported.ok());
     const auto json = StdJsonExporter{}.toJson(imported);
     EXPECT_NE(json.find("\"schema\": \"spice_std_json_export\""), std::string::npos);
-    EXPECT_NE(json.find("\"schemaVersion\": 6"), std::string::npos);
+    EXPECT_NE(json.find("\"schemaVersion\": 7"), std::string::npos);
     EXPECT_EQ(json.find("spice_std_document_v5"), std::string::npos);
     EXPECT_NE(json.find("\"receipt\""), std::string::npos);
     EXPECT_NE(json.find("\"document\""), std::string::npos);
@@ -1110,10 +1111,10 @@ TEST(SpiceStdJsonExporter, SeparatesReceiptFromSemanticDocument) {
     EXPECT_EQ(json.find("sourceBoundPayloads"), std::string::npos);
 }
 
-TEST(SpiceStdJsonExporter, EmitsStructuredModelAndLightPayloadsInExportSchemaV6) {
+TEST(SpiceStdJsonExporter, EmitsStructuredModelAndLightPayloadsInCurrentExportSchema) {
     const auto putModelJson = StdJsonExporter{}.toJson(sampleTypedDocument(kStdPutModelCombinedType));
     EXPECT_NE(putModelJson.find("\"schema\": \"spice_std_json_export\""), std::string::npos);
-    EXPECT_NE(putModelJson.find("\"schemaVersion\": 6"), std::string::npos);
+    EXPECT_NE(putModelJson.find("\"schemaVersion\": 7"), std::string::npos);
     EXPECT_EQ(putModelJson.find("spice_std_document_v5"), std::string::npos);
     EXPECT_NE(putModelJson.find("\"kind\":\"putModel\""), std::string::npos);
     EXPECT_NE(putModelJson.find("\"modelTimeline\""), std::string::npos);
@@ -1123,4 +1124,346 @@ TEST(SpiceStdJsonExporter, EmitsStructuredModelAndLightPayloadsInExportSchemaV6)
     EXPECT_NE(pointLightJson.find("\"kind\":\"pointLight\""), std::string::npos);
     EXPECT_NE(pointLightJson.find("\"rgbWave\""), std::string::npos);
     EXPECT_NE(pointLightJson.find("\"attenuationARamp\""), std::string::npos);
+}
+
+namespace {
+
+// Independent native fixtures: literal sizes and offsets deliberately do not use
+// the codec's descriptors or writer to manufacture its expected input.
+struct StructuredCommandCase {
+    std::uint32_t key;
+    std::uint32_t size;
+    const char* jsonKind;
+};
+
+constexpr std::array kStructuredCommands{
+    StructuredCommandCase{ 0x0003000eU, 0x11cU, "faceChange" },
+    StructuredCommandCase{ 0x0003002eU, 0x20U, "iconControl" },
+    StructuredCommandCase{ 0x0003003bU, 0x24U, "streamSet" },
+    StructuredCommandCase{ 0x0003003dU, 0x18U, "tokushutaiki" },
+    StructuredCommandCase{ 0x00030027U, 0x3cU, "setPause" },
+    StructuredCommandCase{ 0x0003005aU, 0x18U, "reviveStop" },
+    StructuredCommandCase{ 0x00030024U, 0x20U, "callEffect" },
+};
+
+std::vector<std::uint8_t> makeStructuredNative(
+    const StructuredCommandCase& command, const Endian endian) {
+    auto bytes = makeTerminatorOnly(endian);
+    bytes.resize(0x30U + command.size);
+    EndianSpanWriter writer(bytes, endian);
+    writer.write_u16_at(0, 2U);
+    writer.write_u32_at(0x0cU, static_cast<std::uint32_t>(bytes.size() - 0x10U));
+    writer.write_u16_at(0x10U, static_cast<std::uint16_t>(command.key));
+    writer.write_u16_at(0x12U, static_cast<std::uint16_t>(command.key >> 16U));
+    writer.write_u32_at(0x14U, 0x12345678U);
+    writer.write_u32_at(0x18U, command.size);
+    writer.write_u32_at(0x1cU, 0x20U);
+    writer.write_i16_at(0x20U, -1);
+    for (std::size_t i = 0U; i < command.size; ++i)
+        bytes[0x30U + i] = static_cast<std::uint8_t>(0x81U + i % 0x70U);
+    constexpr auto p = 0x30U;
+    writer.write_i16_at(p, -321);
+    writer.write_i16_at(p + 2U, 2);
+    writer.write_i16_at(p + 4U, -987);
+    writer.write_u16_at(p + 6U, 0xa123U);
+    switch (command.key) {
+    case 0x0003000eU:
+        writer.write_u32_at(p + 8U, 0xff123456U);
+        for (std::size_t i = 0U; i < 64U; ++i) {
+            writer.write_i16_at(p + 0x18U + i * 4U, static_cast<std::int16_t>(-300 + 3 * static_cast<int>(i)));
+            writer.write_i16_at(p + 0x1aU + i * 4U, static_cast<std::int16_t>(500 + i));
+        }
+        writer.write_i16_at(p + 0x118U, -3);
+        writer.write_i16_at(p + 0x11aU, 1);
+        break;
+    case 0x0003002eU:
+        writer.write_u32_at(p + 0x10U, 0xc2345678U);
+        writer.write_i16_at(p + 0x14U, -123);
+        writer.write_i16_at(p + 0x16U, 456);
+        writer.write_i16_at(p + 0x1aU, -789);
+        writer.write_i16_at(p + 0x1cU, 1234);
+        break;
+    case 0x0003003bU:
+        writer.write_i16_at(p + 0x1cU, -2345);
+        break;
+    case 0x0003003dU:
+        writer.write_u32_at(p + 0x10U, 0xe3456789U);
+        writer.write_i16_at(p + 0x14U, -1234);
+        writer.write_i16_at(p + 0x16U, 2345);
+        break;
+    case 0x00030027U:
+        for (std::size_t i = 0U; i < 10U; ++i) {
+            writer.write_i16_at(p + 0x14U + i * 2U, static_cast<std::int16_t>(-100 - static_cast<int>(i)));
+            writer.write_i16_at(p + 0x28U + i * 2U, static_cast<std::int16_t>(200 + i));
+        }
+        break;
+    case 0x0003005aU:
+        writer.write_i16_at(p + 0x14U, -32768);
+        writer.write_i16_at(p + 0x16U, 32767);
+        break;
+    case 0x00030024U:
+        writer.write_i16_at(p + 0x10U, -123);
+        writer.write_i16_at(p + 0x12U, -234);
+        writer.write_i16_at(p + 0x14U, 345);
+        bytes[p + 0x16U] = 0x81U;
+        bytes[p + 0x17U] = 0xc2U;
+        bytes[p + 0x18U] = 0xffU;
+        writer.write_u32_at(p + 0x1cU, 0xf456789aU);
+        break;
+    }
+    return bytes;
+}
+
+void checkStructuredFields(const StdEntryPayloadContent& content, const StructuredCommandCase& command) {
+    std::visit([](const auto& value) {
+        using Payload = std::decay_t<decltype(value)>;
+        if constexpr (!std::is_same_v<Payload, StdOpaquePayload> && !std::is_same_v<Payload, StdEffectWaitPayload>) {
+            EXPECT_EQ(value.common.primaryActionKey, -321);
+            EXPECT_EQ(value.common.applicabilitySelectorRaw, 2);
+            EXPECT_EQ(value.common.secondaryActionKey, -987);
+            EXPECT_EQ(value.common.commandFlags, 0xa123U);
+        }
+    }, content);
+    switch (command.key) {
+    case 0x0003000eU: {
+        ASSERT_TRUE(std::holds_alternative<StdFaceChangePayload>(content));
+        const auto& face = std::get<StdFaceChangePayload>(content);
+        EXPECT_EQ(face.optionalResourceKey, -15584170);
+        for (std::size_t i = 0; i < 64U; ++i) {
+            EXPECT_EQ(face.timeline[i].faceSelector, -300 + static_cast<int>(i) * 3);
+            EXPECT_EQ(face.timeline[i].durationTicks, 500 + i);
+        }
+        EXPECT_EQ(face.repeatFirst, -3);
+        EXPECT_EQ(face.repeatLast, 1);
+        break;
+    }
+    case 0x0003002eU: {
+        ASSERT_TRUE(std::holds_alternative<StdIconControlPayload>(content));
+        const auto& icon = std::get<StdIconControlPayload>(content);
+        EXPECT_EQ(icon.controlFlags, 0xc2345678U);
+        EXPECT_EQ(icon.activationTick, -123);
+        EXPECT_EQ(icon.completionTick, 456);
+        EXPECT_EQ(icon.type1ControlParameter, -789);
+        EXPECT_EQ(icon.type2ControlParameter, 1234);
+        break;
+    }
+    case 0x0003003bU:
+        ASSERT_TRUE(std::holds_alternative<StdStreamSetPayload>(content));
+        EXPECT_EQ(std::get<StdStreamSetPayload>(content).pendingSlotDelay, -2345);
+        break;
+    case 0x0003003dU: {
+        ASSERT_TRUE(std::holds_alternative<StdTokushutaikiPayload>(content));
+        const auto& action = std::get<StdTokushutaikiPayload>(content);
+        EXPECT_EQ(action.behaviorFlags, 0xe3456789U);
+        EXPECT_EQ(action.requestedActionKey, -1234);
+        EXPECT_EQ(action.requestedSecondaryActionKey, 2345);
+        break;
+    }
+    case 0x00030027U: {
+        ASSERT_TRUE(std::holds_alternative<StdSetPausePayload>(content));
+        const auto& pause = std::get<StdSetPausePayload>(content);
+        for (std::size_t i = 0U; i < 10U; ++i) {
+            EXPECT_EQ(pause.targetActionIds[i], -100 - static_cast<int>(i));
+            EXPECT_EQ(pause.triggerTicks[i], 200 + i);
+        }
+        break;
+    }
+    case 0x0003005aU:
+        ASSERT_TRUE(std::holds_alternative<StdReviveStopPayload>(content));
+        EXPECT_EQ(std::get<StdReviveStopPayload>(content).enableTick, -32768);
+        EXPECT_EQ(std::get<StdReviveStopPayload>(content).disableTick, 32767);
+        break;
+    case 0x00030024U: {
+        ASSERT_TRUE(std::holds_alternative<StdCallEffectPayload>(content));
+        const auto& effect = std::get<StdCallEffectPayload>(content);
+        EXPECT_EQ(effect.activationTick, -123);
+        EXPECT_EQ(effect.effectArgumentA, -234);
+        EXPECT_EQ(effect.effectArgumentB, 345);
+        EXPECT_EQ(effect.targetSelectionMode, 0x81U);
+        EXPECT_EQ(effect.explicitCombatantSlot, 0xc2U);
+        EXPECT_EQ(effect.repeatDelayTicks, 0xffU);
+        EXPECT_EQ(effect.effectFlags, 0xf456789aU);
+        break;
+    }
+    }
+}
+
+} // namespace
+
+TEST(SpiceStdStructuredPayloads, ReadsIndependentNativeFieldsAndPreservesEveryByte) {
+    for (const auto endian : { Endian::Big, Endian::Little }) for (const auto& command : kStructuredCommands) {
+        SCOPED_TRACE(::testing::Message() << std::hex << command.key << " endian " << static_cast<int>(endian));
+        const auto native = makeStructuredNative(command, endian);
+        const auto imported = StdDocumentImporter::importBytes(native);
+        ASSERT_TRUE(imported.ok());
+        EXPECT_EQ(imported.receipt.byteOrder, endian);
+        const auto& table = std::get<StdEntryTableContent>(imported.document->content);
+        ASSERT_EQ(table.payloads.size(), 1U);
+        EXPECT_TRUE(table.payloads[0].hasPreservationOnlySpans());
+        EXPECT_TRUE(imported.document->hasOpaqueContent());
+        checkStructuredFields(table.payloads[0].content, command);
+        for (const auto compression : { StdCompression::None, StdCompression::Aklz }) {
+            const auto written = StdDocumentWriter::write(*imported.document,
+                { platformFor(endian), compression }, &imported.receipt);
+            ASSERT_TRUE(written.ok());
+            if (compression == StdCompression::None) EXPECT_EQ(written.bytes, native);
+            else {
+                const auto decoded = spice::compression::aklz::decompress(written.bytes);
+                ASSERT_TRUE(decoded.ok());
+                EXPECT_EQ(decoded.bytes, native);
+            }
+        }
+    }
+}
+
+TEST(SpiceStdStructuredPayloads, LocalEditsLeavePreservedSpansAndOtherOperandsUntouched) {
+    for (const auto endian : { Endian::Big, Endian::Little }) for (const auto& command : kStructuredCommands) {
+        auto expected = makeStructuredNative(command, endian);
+        auto imported = StdDocumentImporter::importBytes(expected);
+        ASSERT_TRUE(imported.ok());
+        auto& content = std::get<StdEntryTableContent>(imported.document->content).payloads[0].content;
+        EndianSpanWriter native(expected, endian);
+        switch (command.key) {
+        case 0x0003000eU:
+            std::get<StdFaceChangePayload>(content).timeline[63].faceSelector = -32768;
+            native.write_i16_at(0x30U + 0x114U, -32768);
+            break;
+        case 0x0003002eU:
+            std::get<StdIconControlPayload>(content).type2ControlParameter = -32768;
+            native.write_i16_at(0x30U + 0x1cU, -32768);
+            break;
+        case 0x0003003bU:
+            std::get<StdStreamSetPayload>(content).pendingSlotDelay = 32767;
+            native.write_i16_at(0x30U + 0x1cU, 32767);
+            break;
+        case 0x0003003dU:
+            std::get<StdTokushutaikiPayload>(content).requestedSecondaryActionKey = -32768;
+            native.write_i16_at(0x30U + 0x16U, -32768);
+            break;
+        case 0x00030027U:
+            std::get<StdSetPausePayload>(content).triggerTicks[9] = -32768;
+            native.write_i16_at(0x30U + 0x3aU, -32768);
+            break;
+        case 0x0003005aU:
+            std::get<StdReviveStopPayload>(content).disableTick = -12345;
+            native.write_i16_at(0x30U + 0x16U, -12345);
+            break;
+        case 0x00030024U:
+            std::get<StdCallEffectPayload>(content).repeatDelayTicks = 0x5eU;
+            expected[0x30U + 0x18U] = 0x5eU;
+            break;
+        }
+        const auto written = StdDocumentWriter::write(*imported.document,
+            { platformFor(endian), StdCompression::None }, &imported.receipt);
+        ASSERT_TRUE(written.ok());
+        EXPECT_EQ(written.bytes, expected);
+        const auto reparsed = StdDocumentImporter::importBytes(written.bytes);
+        ASSERT_TRUE(reparsed.ok());
+        EXPECT_EQ(*reparsed.document, *imported.document);
+    }
+}
+
+TEST(SpiceStdStructuredPayloads, RequiresOriginalReceiptAndRefusesCrossEndianPreservation) {
+    for (const auto endian : { Endian::Big, Endian::Little }) for (const auto& command : kStructuredCommands) {
+        const auto bytes = makeStructuredNative(command, endian);
+        const auto imported = StdDocumentImporter::importBytes(bytes);
+        const auto independent = StdDocumentImporter::importBytes(bytes);
+        ASSERT_TRUE(imported.ok());
+        ASSERT_TRUE(independent.ok());
+        const StdWriteTarget same{ platformFor(endian), StdCompression::None };
+        const StdWriteTarget other{ platformFor(endian == Endian::Big ? Endian::Little : Endian::Big), StdCompression::None };
+        EXPECT_TRUE(hasCode(StdDocumentValidator::validate(*imported.document, same).diagnostics,
+            StdDiagnosticCode::ReceiptRequired));
+        const auto mismatched = StdDocumentWriter::write(*imported.document, same, &independent.receipt);
+        EXPECT_FALSE(mismatched.ok());
+        EXPECT_TRUE(mismatched.bytes.empty());
+        EXPECT_TRUE(hasCode(mismatched.diagnostics, StdDiagnosticCode::ReceiptMismatch));
+        const auto cross = StdDocumentWriter::write(*imported.document, other, &imported.receipt);
+        EXPECT_FALSE(cross.ok());
+        EXPECT_TRUE(cross.bytes.empty());
+        EXPECT_TRUE(hasCode(cross.diagnostics, StdDiagnosticCode::OpaqueByteOrderMismatch));
+        auto forged = imported.receipt;
+        forged.byteOrder = byteOrderFor(other.platform);
+        EXPECT_TRUE(hasCode(StdDocumentValidator::validate(*imported.document, other, &forged).diagnostics,
+            StdDiagnosticCode::ReceiptMismatch));
+        auto copied = *imported.document;
+        EXPECT_TRUE(StdDocumentWriter::write(copied, same, &imported.receipt).ok());
+        auto& payload = std::get<StdEntryTableContent>(copied.content).payloads[0];
+        const auto oldId = payload.id;
+        payload.id = StdEntryPayloadId{ 99U };
+        auto& copiedTable = std::get<StdEntryTableContent>(copied.content);
+        copiedTable.records[0].payload = payload.id;
+        for (auto& item : copiedTable.payloadLayout) if (item == StdEntryPayloadLayoutItem{ oldId }) item = payload.id;
+        auto forgedId = imported.receipt;
+        forgedId.opaqueEvidence.payloadIds.push_back(payload.id);
+        EXPECT_TRUE(hasCode(StdDocumentValidator::validate(copied, same, &forgedId).diagnostics,
+            StdDiagnosticCode::ReceiptMismatch));
+    }
+}
+
+TEST(SpiceStdStructuredPayloads, EnforcesNativeSizesAndExportsSemanticJson) {
+    for (const auto& command : kStructuredCommands) {
+        const auto* descriptor = findStdCommandDescriptor(command.key);
+        ASSERT_NE(descriptor, nullptr);
+        EXPECT_TRUE(descriptor->hasTypedPayloadCodec);
+        EXPECT_EQ(descriptor->loaderPayloadSize, command.size);
+        for (const auto endian : { Endian::Big, Endian::Little }) {
+            auto bytes = makeStructuredNative(command, endian);
+            const auto imported = StdDocumentImporter::importBytes(bytes);
+            ASSERT_TRUE(imported.ok());
+            const auto json = StdJsonExporter{}.toJson(imported);
+            EXPECT_NE(json.find(std::string("\"kind\":\"") + command.jsonKind + '"'), std::string::npos);
+            EXPECT_NE(json.find("\"schemaVersion\": 7"), std::string::npos);
+            if (command.key == 0x0003000eU) {
+                EXPECT_NE(json.find("\"faceSelector\":-111,\"durationTicks\":563"), std::string::npos);
+                EXPECT_NE(json.find("\"repeatFirst\":-3"), std::string::npos);
+                EXPECT_NE(json.find("\"preserved0cHex\""), std::string::npos);
+            } else if (command.key == 0x00030024U) {
+                EXPECT_NE(json.find("\"targetSelectionMode\":129"), std::string::npos);
+                EXPECT_NE(json.find("\"repeatDelayTicks\":255"), std::string::npos);
+            }
+            EndianSpanWriter(bytes, endian).write_u32_at(0x18U, command.size - 1U);
+            const auto wrong = StdDocumentImporter::importBytes(bytes);
+            EXPECT_FALSE(wrong.ok());
+            EXPECT_TRUE(hasCode(wrong.diagnostics, StdDiagnosticCode::KnownPayloadSizeMismatch));
+            EndianSpanWriter(bytes, endian).write_u32_at(0x18U, 0U);
+            const auto missing = StdDocumentImporter::importBytes(bytes);
+            EXPECT_FALSE(missing.ok());
+            EXPECT_TRUE(hasCode(missing.diagnostics, StdDiagnosticCode::KnownPayloadMissing));
+        }
+    }
+    EXPECT_EQ(findStdCommandDescriptor(0x0003003eU), nullptr); // CAMERA EFFECT remains outside this batch.
+}
+
+TEST(SpiceStdStructuredPayloads, RelocatesFaceChangeWithoutReinterpretingItsRawPrefix) {
+    for (const auto endian : { Endian::Big, Endian::Little }) {
+        const auto native = makeStructuredNative(kStructuredCommands[0], endian);
+        auto imported = StdDocumentImporter::importBytes(native);
+        ASSERT_TRUE(imported.ok());
+        auto& table = std::get<StdEntryTableContent>(imported.document->content);
+        auto record = table.records[0];
+        record.id = imported.document->allocateEntryRecordId();
+        StdEntryPayload extra{ imported.document->allocateEntryPayloadId(), StdSystemCameraPayload{} };
+        record.locationCode = 0x2a;
+        record.payload = extra.id;
+        table.records.push_back(record);
+        table.payloads.push_back(extra);
+        table.payloadLayout.insert(table.payloadLayout.begin(), extra.id);
+        const auto written = StdDocumentWriter::write(*imported.document,
+            { platformFor(endian), StdCompression::None }, &imported.receipt);
+        ASSERT_TRUE(written.ok());
+        const EndianReader reader(written.bytes, endian);
+        const auto faceOffset = 0x10U + reader.read_u32(0x1cU);
+        ASSERT_GT(faceOffset, 0x30U);
+        EXPECT_EQ(std::vector<std::uint8_t>(written.bytes.begin() + faceOffset,
+            written.bytes.begin() + faceOffset + 0x11cU),
+            std::vector<std::uint8_t>(native.begin() + 0x30U, native.end()));
+        const auto reparsed = StdDocumentImporter::importBytes(written.bytes);
+        ASSERT_TRUE(reparsed.ok());
+        const auto& reparsedTable = std::get<StdEntryTableContent>(reparsed.document->content);
+        ASSERT_EQ(reparsedTable.records.size(), 2U);
+        const auto* face = findEntryPayload(reparsedTable, *reparsedTable.records[0].payload);
+        ASSERT_NE(face, nullptr);
+        EXPECT_EQ(face->content, table.payloads[0].content);
+    }
 }

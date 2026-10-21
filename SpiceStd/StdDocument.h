@@ -485,6 +485,89 @@ struct StdSeRequestPayload {
     bool operator==(const StdSeRequestPayload&) const = default;
 };
 
+// FACECHANGE's authored selector sequence is separate from model timelines.
+// Do not evaluate native repeat/index behavior in the resource codec.
+struct StdFaceChangeTimelineEntry {
+    std::int16_t faceSelector{ 0 };
+    std::int16_t durationTicks{ 0 };
+    bool operator==(const StdFaceChangeTimelineEntry&) const = default;
+};
+
+// These partially decoded commands retain exact preservation-only byte spans.
+// Their current writer requires the matching native import and source byte order.
+struct StdFaceChangePayload {
+    StdHandledPayloadPrefix common{};
+    // Zero uses the owner/fallback texture context; nonzero is an encoded key.
+    std::int32_t optionalResourceKey{}; // +0x08
+    // Conditional native negative-index reads can reach this span. Its authored
+    // schema is unqualified: retain the physical bytes, including nonzero data.
+    std::array<std::uint8_t, 12U> preserved0c{}; // +0x0c
+    std::array<StdFaceChangeTimelineEntry, 64U> timeline{}; // +0x18
+    std::int16_t repeatFirst{}; // +0x118
+    std::int16_t repeatLast{}; // +0x11a
+    bool operator==(const StdFaceChangePayload&) const = default;
+};
+
+struct StdIconControlPayload {
+    StdHandledPayloadPrefix common{};
+    std::array<std::uint8_t, 8U> preserved08{}; // +0x08
+    std::uint32_t controlFlags{}; // +0x10
+    std::int16_t activationTick{}; // +0x14
+    std::int16_t completionTick{}; // +0x16
+    std::array<std::uint8_t, 2U> preserved18{}; // +0x18
+    std::int16_t type1ControlParameter{}; // +0x1a
+    std::int16_t type2ControlParameter{}; // +0x1c
+    std::array<std::uint8_t, 2U> preserved1e{}; // +0x1e
+    bool operator==(const StdIconControlPayload&) const = default;
+};
+
+struct StdStreamSetPayload {
+    StdHandledPayloadPrefix common{};
+    std::array<std::uint8_t, 20U> preserved08{}; // +0x08
+    std::int16_t pendingSlotDelay{}; // +0x1c
+    std::array<std::uint8_t, 6U> preserved1e{}; // +0x1e
+    bool operator==(const StdStreamSetPayload&) const = default;
+};
+
+struct StdTokushutaikiPayload {
+    StdHandledPayloadPrefix common{};
+    std::array<std::uint8_t, 8U> preserved08{}; // +0x08
+    std::uint32_t behaviorFlags{}; // +0x10
+    std::int16_t requestedActionKey{}; // +0x14
+    std::int16_t requestedSecondaryActionKey{}; // +0x16
+    bool operator==(const StdTokushutaikiPayload&) const = default;
+};
+
+struct StdSetPausePayload {
+    StdHandledPayloadPrefix common{};
+    std::array<std::uint8_t, 12U> preserved08{}; // +0x08
+    std::array<std::int16_t, 10U> targetActionIds{}; // +0x14
+    std::array<std::int16_t, 10U> triggerTicks{}; // +0x28
+    bool operator==(const StdSetPausePayload&) const = default;
+};
+
+struct StdReviveStopPayload {
+    StdHandledPayloadPrefix common{};
+    std::array<std::uint8_t, 12U> preserved08{}; // +0x08
+    std::int16_t enableTick{}; // +0x14
+    std::int16_t disableTick{}; // +0x16
+    bool operator==(const StdReviveStopPayload&) const = default;
+};
+
+struct StdCallEffectPayload {
+    StdHandledPayloadPrefix common{};
+    std::array<std::uint8_t, 8U> preserved08{}; // +0x08
+    std::int16_t activationTick{}; // +0x10
+    std::int16_t effectArgumentA{}; // +0x12
+    std::int16_t effectArgumentB{}; // +0x14
+    std::uint8_t targetSelectionMode{}; // +0x16
+    std::uint8_t explicitCombatantSlot{}; // +0x17
+    std::uint8_t repeatDelayTicks{}; // +0x18
+    std::array<std::uint8_t, 3U> preserved19{}; // +0x19
+    std::uint32_t effectFlags{}; // +0x1c
+    bool operator==(const StdCallEffectPayload&) const = default;
+};
+
 struct StdOpaquePayload {
     std::vector<std::uint8_t> bytes{};
     bool operator==(const StdOpaquePayload&) const = default;
@@ -502,11 +585,21 @@ using StdEntryPayloadContent = std::variant<
     StdSystemCameraPayload,
     StdEffectWaitPayload,
     StdSeRequestPayload,
+    StdFaceChangePayload,
+    StdIconControlPayload,
+    StdStreamSetPayload,
+    StdTokushutaikiPayload,
+    StdSetPausePayload,
+    StdReviveStopPayload,
+    StdCallEffectPayload,
     StdOpaquePayload>;
 
 struct StdEntryPayload {
     StdEntryPayloadId id{};
     StdEntryPayloadContent content{ StdOpaquePayload{} };
+
+    // Structured fields coexist with source-bound spans of unknown representation.
+    [[nodiscard]] bool hasPreservationOnlySpans() const noexcept;
     bool operator==(const StdEntryPayload&) const = default;
 };
 
@@ -569,6 +662,7 @@ private:
     std::shared_ptr<const std::uint8_t> token_{};
     friend class StdDocumentImporter;
     friend class StdType53Projector;
+    friend class StdDocumentValidator;
 };
 
 struct StdDocument {
@@ -596,6 +690,13 @@ enum class StdCommandKind {
     SystemCamera,
     EffectWait,
     SeRequest,
+    FaceChange,
+    IconControl,
+    StreamSet,
+    Tokushutaiki,
+    SetPause,
+    ReviveStop,
+    CallEffect,
 };
 
 struct StdCommandDescriptor {
@@ -639,5 +740,20 @@ inline constexpr std::uint32_t kStdPointLightPayloadSize = 0x70U;
 inline constexpr std::uint32_t kStdSystemCameraPayloadSize = 0x24U;
 inline constexpr std::uint32_t kStdEffectWaitPayloadSize = 0x14U;
 inline constexpr std::uint32_t kStdSeRequestPayloadSize = 0x2cU;
+
+inline constexpr std::uint32_t kStdFaceChangeCombinedType = 0x0003000eU;
+inline constexpr std::uint32_t kStdFaceChangePayloadSize = 0x11cU;
+inline constexpr std::uint32_t kStdIconControlCombinedType = 0x0003002eU;
+inline constexpr std::uint32_t kStdIconControlPayloadSize = 0x20U;
+inline constexpr std::uint32_t kStdStreamSetCombinedType = 0x0003003bU;
+inline constexpr std::uint32_t kStdStreamSetPayloadSize = 0x24U;
+inline constexpr std::uint32_t kStdTokushutaikiCombinedType = 0x0003003dU;
+inline constexpr std::uint32_t kStdTokushutaikiPayloadSize = 0x18U;
+inline constexpr std::uint32_t kStdSetPauseCombinedType = 0x00030027U;
+inline constexpr std::uint32_t kStdSetPausePayloadSize = 0x3cU;
+inline constexpr std::uint32_t kStdReviveStopCombinedType = 0x0003005aU;
+inline constexpr std::uint32_t kStdReviveStopPayloadSize = 0x18U;
+inline constexpr std::uint32_t kStdCallEffectCombinedType = 0x00030024U;
+inline constexpr std::uint32_t kStdCallEffectPayloadSize = 0x20U;
 
 } // namespace spice::stdfile

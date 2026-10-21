@@ -1,6 +1,7 @@
 #include "StdDocumentValidator.h"
 
 #include "StdSha256.h"
+#include "StdProjectionEvidence.h"
 
 #include <algorithm>
 #include <limits>
@@ -51,6 +52,13 @@ std::size_t payloadSize(const StdEntryPayload& payload) {
         else if constexpr (std::is_same_v<Payload, StdSystemCameraPayload>) return kStdSystemCameraPayloadSize;
         else if constexpr (std::is_same_v<Payload, StdEffectWaitPayload>) return kStdEffectWaitPayloadSize;
         else if constexpr (std::is_same_v<Payload, StdSeRequestPayload>) return kStdSeRequestPayloadSize;
+        else if constexpr (std::is_same_v<Payload, StdFaceChangePayload>) return kStdFaceChangePayloadSize;
+        else if constexpr (std::is_same_v<Payload, StdIconControlPayload>) return kStdIconControlPayloadSize;
+        else if constexpr (std::is_same_v<Payload, StdStreamSetPayload>) return kStdStreamSetPayloadSize;
+        else if constexpr (std::is_same_v<Payload, StdTokushutaikiPayload>) return kStdTokushutaikiPayloadSize;
+        else if constexpr (std::is_same_v<Payload, StdSetPausePayload>) return kStdSetPausePayloadSize;
+        else if constexpr (std::is_same_v<Payload, StdReviveStopPayload>) return kStdReviveStopPayloadSize;
+        else if constexpr (std::is_same_v<Payload, StdCallEffectPayload>) return kStdCallEffectPayloadSize;
         else return value.bytes.size();
     }, payload.content);
 }
@@ -69,6 +77,13 @@ std::optional<std::uint32_t> typedCombinedType(const StdEntryPayload& payload) {
         else if constexpr (std::is_same_v<Payload, StdSystemCameraPayload>) return kStdSystemCameraCombinedType;
         else if constexpr (std::is_same_v<Payload, StdEffectWaitPayload>) return kStdEffectWaitCombinedType;
         else if constexpr (std::is_same_v<Payload, StdSeRequestPayload>) return kStdSeRequestCombinedType;
+        else if constexpr (std::is_same_v<Payload, StdFaceChangePayload>) return kStdFaceChangeCombinedType;
+        else if constexpr (std::is_same_v<Payload, StdIconControlPayload>) return kStdIconControlCombinedType;
+        else if constexpr (std::is_same_v<Payload, StdStreamSetPayload>) return kStdStreamSetCombinedType;
+        else if constexpr (std::is_same_v<Payload, StdTokushutaikiPayload>) return kStdTokushutaikiCombinedType;
+        else if constexpr (std::is_same_v<Payload, StdSetPausePayload>) return kStdSetPauseCombinedType;
+        else if constexpr (std::is_same_v<Payload, StdReviveStopPayload>) return kStdReviveStopCombinedType;
+        else if constexpr (std::is_same_v<Payload, StdCallEffectPayload>) return kStdCallEffectCombinedType;
         else return std::nullopt;
     }, payload.content);
 }
@@ -189,11 +204,11 @@ StdDocumentValidationResult StdDocumentValidator::validate(
             }
             if (descriptor != nullptr && descriptor->hasTypedPayloadCodec && !typedType.has_value()) {
                 error(result, StdDiagnosticCode::InvalidDocument,
-                    "Command with a complete SPICE codec requires its typed payload variant.");
+                    "Command with a structured SPICE codec requires its typed payload variant.");
             }
             if (descriptor != nullptr && !descriptor->hasTypedPayloadCodec && typedType.has_value()) {
                 error(result, StdDiagnosticCode::InvalidDocument,
-                    "Command without a complete SPICE codec must retain its opaque payload representation.");
+                    "Command without a structured SPICE codec must retain its opaque payload representation.");
             }
         }
         for (const auto& payload : table->payloads) {
@@ -270,6 +285,24 @@ StdDocumentValidationResult StdDocumentValidator::validate(
         error(result, StdDiagnosticCode::OutputTooLarge, "Decoded STD declared span exceeds the encoded U32 limit.");
     }
 
+    if (const auto* table = std::get_if<StdEntryTableContent>(&document.content)) {
+        for (const auto& payload : table->payloads) {
+            if (!payload.hasPreservationOnlySpans()) continue;
+            if (receipt == nullptr) continue; // The common receipt-required diagnostic below applies.
+            const auto* evidence = receipt->projectionEvidence_.get();
+            if (evidence == nullptr || !evidence->token || evidence->token != document.sourceIdentity.token_
+                || !contains(evidence->preservationPayloadIds, payload.id)
+                || evidence->sourceHash != receipt->sourceSha256 || evidence->sourceSize != receipt->sourceSize
+                || evidence->decodedSize != receipt->decodedSize || evidence->endian != receipt->byteOrder) {
+                error(result, StdDiagnosticCode::ReceiptMismatch,
+                    "Partially decoded payload spans require their original document's import receipt.");
+            } else if (evidence->endian != byteOrderFor(target.platform)) {
+                error(result, StdDiagnosticCode::OpaqueByteOrderMismatch,
+                    "Preservation-only spans in partially decoded payloads cannot cross byte order.");
+            }
+        }
+    }
+
     if (document.hasOpaqueContent()) {
         if (receipt == nullptr) {
             error(result, StdDiagnosticCode::ReceiptRequired, "Writing opaque STD content requires its import receipt.");
@@ -284,7 +317,7 @@ StdDocumentValidationResult StdDocumentValidator::validate(
             }
         } else if (const auto* table = std::get_if<StdEntryTableContent>(&document.content)) {
             for (const auto& payload : table->payloads) {
-                if (std::holds_alternative<StdOpaquePayload>(payload.content) &&
+                if ((std::holds_alternative<StdOpaquePayload>(payload.content) || payload.hasPreservationOnlySpans()) &&
                     !contains(receipt->opaqueEvidence.payloadIds, payload.id)) {
                     error(result, StdDiagnosticCode::ReceiptMismatch,
                         "Opaque entry payload is not covered by the import receipt.");

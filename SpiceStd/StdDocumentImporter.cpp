@@ -111,6 +111,21 @@ StdPointLightRamp readPointLightRamp(const EndianReader& reader, const std::size
     };
 }
 
+template <std::size_t Size>
+std::array<std::int16_t, Size> readSignedArray(const EndianReader& reader, const std::size_t offset) {
+    std::array<std::int16_t, Size> values{};
+    for (std::size_t i = 0U; i < Size; ++i) values[i] = reader.read_i16(offset + 2U * i);
+    return values;
+}
+
+std::array<StdFaceChangeTimelineEntry, 64U> readFaceChangeTimeline(
+    const EndianReader& reader, const std::size_t offset) {
+    std::array<StdFaceChangeTimelineEntry, 64U> values{};
+    for (std::size_t i = 0U; i < values.size(); ++i)
+        values[i] = { reader.read_i16(offset + 4U * i), reader.read_i16(offset + 4U * i + 2U) };
+    return values;
+}
+
 StdHandledPayloadPrefix readHandledPrefix(const EndianReader& reader, const std::size_t offset) {
     return StdHandledPayloadPrefix{
         .primaryActionKey = reader.read_i16(offset + 0x00U),
@@ -123,6 +138,69 @@ StdHandledPayloadPrefix readHandledPrefix(const EndianReader& reader, const std:
 StdEntryPayloadContent parseTypedPayload(
     const std::uint32_t combinedType, const EndianReader& reader, const std::size_t offset) {
     switch (combinedType) {
+    case kStdFaceChangeCombinedType:
+        return StdFaceChangePayload{
+            .common = readHandledPrefix(reader, offset),
+            .optionalResourceKey = reader.read_i32(offset + 0x08U),
+            .preserved0c = readBytes<12U>(reader, offset + 0x0cU),
+            .timeline = readFaceChangeTimeline(reader, offset + 0x18U),
+            .repeatFirst = reader.read_i16(offset + 0x118U),
+            .repeatLast = reader.read_i16(offset + 0x11aU),
+        };
+    case kStdIconControlCombinedType:
+        return StdIconControlPayload{
+            .common = readHandledPrefix(reader, offset),
+            .preserved08 = readBytes<8U>(reader, offset + 0x08U),
+            .controlFlags = reader.read_u32(offset + 0x10U),
+            .activationTick = reader.read_i16(offset + 0x14U),
+            .completionTick = reader.read_i16(offset + 0x16U),
+            .preserved18 = readBytes<2U>(reader, offset + 0x18U),
+            .type1ControlParameter = reader.read_i16(offset + 0x1aU),
+            .type2ControlParameter = reader.read_i16(offset + 0x1cU),
+            .preserved1e = readBytes<2U>(reader, offset + 0x1eU),
+        };
+    case kStdStreamSetCombinedType:
+        return StdStreamSetPayload{
+            .common = readHandledPrefix(reader, offset),
+            .preserved08 = readBytes<20U>(reader, offset + 0x08U),
+            .pendingSlotDelay = reader.read_i16(offset + 0x1cU),
+            .preserved1e = readBytes<6U>(reader, offset + 0x1eU),
+        };
+    case kStdTokushutaikiCombinedType:
+        return StdTokushutaikiPayload{
+            .common = readHandledPrefix(reader, offset),
+            .preserved08 = readBytes<8U>(reader, offset + 0x08U),
+            .behaviorFlags = reader.read_u32(offset + 0x10U),
+            .requestedActionKey = reader.read_i16(offset + 0x14U),
+            .requestedSecondaryActionKey = reader.read_i16(offset + 0x16U),
+        };
+    case kStdSetPauseCombinedType:
+        return StdSetPausePayload{
+            .common = readHandledPrefix(reader, offset),
+            .preserved08 = readBytes<12U>(reader, offset + 0x08U),
+            .targetActionIds = readSignedArray<10U>(reader, offset + 0x14U),
+            .triggerTicks = readSignedArray<10U>(reader, offset + 0x28U),
+        };
+    case kStdReviveStopCombinedType:
+        return StdReviveStopPayload{
+            .common = readHandledPrefix(reader, offset),
+            .preserved08 = readBytes<12U>(reader, offset + 0x08U),
+            .enableTick = reader.read_i16(offset + 0x14U),
+            .disableTick = reader.read_i16(offset + 0x16U),
+        };
+    case kStdCallEffectCombinedType:
+        return StdCallEffectPayload{
+            .common = readHandledPrefix(reader, offset),
+            .preserved08 = readBytes<8U>(reader, offset + 0x08U),
+            .activationTick = reader.read_i16(offset + 0x10U),
+            .effectArgumentA = reader.read_i16(offset + 0x12U),
+            .effectArgumentB = reader.read_i16(offset + 0x14U),
+            .targetSelectionMode = reader.read_u8(offset + 0x16U),
+            .explicitCombatantSlot = reader.read_u8(offset + 0x17U),
+            .repeatDelayTicks = reader.read_u8(offset + 0x18U),
+            .preserved19 = readBytes<3U>(reader, offset + 0x19U),
+            .effectFlags = reader.read_u32(offset + 0x1cU),
+        };
     case kStdSparcCombinedType:
         return StdSparcPayload{
             .common = readHandledPrefix(reader, offset),
@@ -598,7 +676,7 @@ void collectOpaqueEvidence(const StdDocument& document, StdImportReceipt& receip
     const auto* table = std::get_if<StdEntryTableContent>(&document.content);
     if (table == nullptr) return;
     for (const auto& payload : table->payloads) {
-        if (std::holds_alternative<StdOpaquePayload>(payload.content)) {
+        if (std::holds_alternative<StdOpaquePayload>(payload.content) || payload.hasPreservationOnlySpans()) {
             receipt.opaqueEvidence.payloadIds.push_back(payload.id);
         }
     }
@@ -710,9 +788,11 @@ StdDocumentImportResult StdDocumentImporter::importBytes(
     result.diagnostics.insert(result.diagnostics.end(), selected.warnings.begin(), selected.warnings.end());
     collectOpaqueEvidence(*result.document, result.receipt);
     if (const auto* table = std::get_if<StdEntryTableContent>(&result.document->content);
-        table && std::any_of(table->records.begin(), table->records.end(), [](const auto& record) {
+        table && (std::any_of(table->records.begin(), table->records.end(), [](const auto& record) {
             return record.combinedType() == kStdType53CombinedType;
-        })) {
+        }) || std::any_of(table->payloads.begin(), table->payloads.end(), [](const auto& payload) {
+            return payload.hasPreservationOnlySpans();
+        }))) {
         auto evidence = std::make_shared<detail::StdProjectionEvidence>();
         evidence->token = std::make_shared<const std::uint8_t>(0U);
         result.document->sourceIdentity.token_ = evidence->token;
@@ -721,6 +801,7 @@ StdDocumentImportResult StdDocumentImporter::importBytes(
         evidence->sourceSize = result.receipt.sourceSize;
         evidence->decodedSize = result.receipt.decodedSize;
         evidence->endian = result.receipt.byteOrder;
+        evidence->preservationPayloadIds = result.receipt.opaqueEvidence.payloadIds;
         evidence->compression = result.receipt.compression;
         evidence->byteOrderSelection = result.receipt.byteOrderSelection;
         const spice::root::EndianReader reader(decoded, selected.endian);

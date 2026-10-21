@@ -77,6 +77,7 @@ private:
     std::shared_ptr<const detail::StdProjectionEvidence> projectionEvidence_{};
     friend class StdDocumentImporter;
     friend class StdType53Projector;
+    friend class StdDocumentValidator;
 };
 
 struct StdImportOptions {

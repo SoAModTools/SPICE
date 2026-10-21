@@ -48,7 +48,7 @@ The binary command table identifies eleven stable command names:
 | 0x00030032 | EFFECT WAIT | 0x14 | Yes |
 | 0x00030036 | SE REQUEST | 0x2C | Yes |
 
-Loader extent and SPICE codec coverage are separate facts. Every recognized command has a fixed size used by the game loader. A missing or differently sized recognized payload is malformed. All eleven recognized commands now use dedicated typed variants; genuinely unrecognized commands retain bounded opaque payloads and remain receipt-bound and same-byte-order only.
+Loader extent and SPICE codec coverage are separate facts. Every recognized command has a fixed size used by the game loader. A missing or differently sized recognized payload is malformed. The eleven commands above use dedicated typed variants. Seven additional [partially decoded structured commands](StdStructuredPayloads.md) retain receipt-bound, same-byte-order spans. Genuinely unrecognized commands retain bounded opaque payloads and remain receipt-bound and same-byte-order only.
 
 SPARC exposes its scalar and vector region through +0x5F. Its +0x08 word is a decimal-packed MLD filename key, and a formatting helper returns the intrinsic E-family or M-family filename when representable. Asset existence is intentionally consumer-owned. The fixed region from +0x60 through +0x15F is 64 signed `{ value, weight }` choices; the separate signed fields at +0x160/+0x162 are retained as `choiceFirstRaw`/`choiceLastRaw`. Every physical slot remains editable and serializable. SPARC is relocatable, endian-portable, and does not require a receipt. See [SPARC source layout](SparcSourceLayout.md) for the corrected offsets, API changes, and qualification limits.
 

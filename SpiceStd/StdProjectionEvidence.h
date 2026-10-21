@@ -15,6 +15,7 @@ struct StdProjectionEvidence {
     StdCompression compression{};
     StdByteOrderSelection byteOrderSelection{};
     std::vector<std::uint64_t> payloadOffsets{};
+    std::vector<StdEntryPayloadId> preservationPayloadIds{};
 };
 
 // Private in-process integrity value; not a persistent interchange fingerprint.

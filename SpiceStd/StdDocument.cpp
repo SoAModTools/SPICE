@@ -27,6 +27,13 @@ constexpr std::array kCommandDescriptors{
     StdCommandDescriptor{ StdCommandKind::SystemCamera, kStdSystemCameraCombinedType, "SYSTEM CAMERA", kStdSystemCameraPayloadSize, true },
     StdCommandDescriptor{ StdCommandKind::EffectWait, kStdEffectWaitCombinedType, "EFFECT WAIT", kStdEffectWaitPayloadSize, true },
     StdCommandDescriptor{ StdCommandKind::SeRequest, kStdSeRequestCombinedType, "SE REQUEST", kStdSeRequestPayloadSize, true },
+    StdCommandDescriptor{ StdCommandKind::FaceChange, kStdFaceChangeCombinedType, "FACECHANGE", kStdFaceChangePayloadSize, true },
+    StdCommandDescriptor{ StdCommandKind::IconControl, kStdIconControlCombinedType, "ICON CONTROLL", kStdIconControlPayloadSize, true },
+    StdCommandDescriptor{ StdCommandKind::StreamSet, kStdStreamSetCombinedType, "STREAM SET", kStdStreamSetPayloadSize, true },
+    StdCommandDescriptor{ StdCommandKind::Tokushutaiki, kStdTokushutaikiCombinedType, "TOKUSHUTAIKI", kStdTokushutaikiPayloadSize, true },
+    StdCommandDescriptor{ StdCommandKind::SetPause, kStdSetPauseCombinedType, "SET PAUSE", kStdSetPausePayloadSize, true },
+    StdCommandDescriptor{ StdCommandKind::ReviveStop, kStdReviveStopCombinedType, "REVIVE STOP", kStdReviveStopPayloadSize, true },
+    StdCommandDescriptor{ StdCommandKind::CallEffect, kStdCallEffectCombinedType, "CALL EFFECT", kStdCallEffectPayloadSize, true },
 };
 
 } // namespace
@@ -92,13 +99,23 @@ StdOpaqueFragmentId StdDocument::allocateOpaqueFragmentId() const noexcept {
     return result;
 }
 
+bool StdEntryPayload::hasPreservationOnlySpans() const noexcept {
+    return std::holds_alternative<StdFaceChangePayload>(content)
+        || std::holds_alternative<StdIconControlPayload>(content)
+        || std::holds_alternative<StdStreamSetPayload>(content)
+        || std::holds_alternative<StdTokushutaikiPayload>(content)
+        || std::holds_alternative<StdSetPausePayload>(content)
+        || std::holds_alternative<StdReviveStopPayload>(content)
+        || std::holds_alternative<StdCallEffectPayload>(content);
+}
+
 bool StdDocument::hasOpaqueContent() const noexcept {
     if (std::holds_alternative<StdOpaqueContent>(content)) return true;
     const auto* table = std::get_if<StdEntryTableContent>(&content);
     if (table == nullptr) return false;
     if (!table->opaqueFragments.empty() || table->fileTrailer.has_value()) return true;
     return std::any_of(table->payloads.begin(), table->payloads.end(), [](const auto& payload) {
-        return std::holds_alternative<StdOpaquePayload>(payload.content);
+        return std::holds_alternative<StdOpaquePayload>(payload.content) || payload.hasPreservationOnlySpans();
     });
 }
 

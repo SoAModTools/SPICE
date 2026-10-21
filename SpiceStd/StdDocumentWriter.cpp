@@ -78,6 +78,65 @@ std::vector<std::uint8_t> encodePayload(const StdEntryPayload& payload, const sp
             }
             writer.write_i16(value.choiceFirstRaw);
             writer.write_i16(value.choiceLastRaw);
+        } else if constexpr (std::is_same_v<Payload, StdFaceChangePayload>) {
+            writer.reserve(kStdFaceChangePayloadSize);
+            writePrefix(writer, value.common);
+            writer.write_i32(value.optionalResourceKey);
+            writer.write_bytes(value.preserved0c);
+            for (const auto& item : value.timeline) {
+                writer.write_i16(item.faceSelector);
+                writer.write_i16(item.durationTicks);
+            }
+            writer.write_i16(value.repeatFirst);
+            writer.write_i16(value.repeatLast);
+        } else if constexpr (std::is_same_v<Payload, StdIconControlPayload>) {
+            writer.reserve(kStdIconControlPayloadSize);
+            writePrefix(writer, value.common);
+            writer.write_bytes(value.preserved08);
+            writer.write_u32(value.controlFlags);
+            writer.write_i16(value.activationTick);
+            writer.write_i16(value.completionTick);
+            writer.write_bytes(value.preserved18);
+            writer.write_i16(value.type1ControlParameter);
+            writer.write_i16(value.type2ControlParameter);
+            writer.write_bytes(value.preserved1e);
+        } else if constexpr (std::is_same_v<Payload, StdStreamSetPayload>) {
+            writer.reserve(kStdStreamSetPayloadSize);
+            writePrefix(writer, value.common);
+            writer.write_bytes(value.preserved08);
+            writer.write_i16(value.pendingSlotDelay);
+            writer.write_bytes(value.preserved1e);
+        } else if constexpr (std::is_same_v<Payload, StdTokushutaikiPayload>) {
+            writer.reserve(kStdTokushutaikiPayloadSize);
+            writePrefix(writer, value.common);
+            writer.write_bytes(value.preserved08);
+            writer.write_u32(value.behaviorFlags);
+            writer.write_i16(value.requestedActionKey);
+            writer.write_i16(value.requestedSecondaryActionKey);
+        } else if constexpr (std::is_same_v<Payload, StdSetPausePayload>) {
+            writer.reserve(kStdSetPausePayloadSize);
+            writePrefix(writer, value.common);
+            writer.write_bytes(value.preserved08);
+            for (const auto item : value.targetActionIds) writer.write_i16(item);
+            for (const auto item : value.triggerTicks) writer.write_i16(item);
+        } else if constexpr (std::is_same_v<Payload, StdReviveStopPayload>) {
+            writer.reserve(kStdReviveStopPayloadSize);
+            writePrefix(writer, value.common);
+            writer.write_bytes(value.preserved08);
+            writer.write_i16(value.enableTick);
+            writer.write_i16(value.disableTick);
+        } else if constexpr (std::is_same_v<Payload, StdCallEffectPayload>) {
+            writer.reserve(kStdCallEffectPayloadSize);
+            writePrefix(writer, value.common);
+            writer.write_bytes(value.preserved08);
+            writer.write_i16(value.activationTick);
+            writer.write_i16(value.effectArgumentA);
+            writer.write_i16(value.effectArgumentB);
+            writer.write_u8(value.targetSelectionMode);
+            writer.write_u8(value.explicitCombatantSlot);
+            writer.write_u8(value.repeatDelayTicks);
+            writer.write_bytes(value.preserved19);
+            writer.write_u32(value.effectFlags);
         } else if constexpr (std::is_same_v<Payload, StdPutModelPayload>) {
             writer.reserve(kStdPutModelPayloadSize);
             writePrefix(writer, value.common);

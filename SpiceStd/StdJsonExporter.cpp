@@ -179,6 +179,78 @@ void writePayload(std::ostringstream& out, const StdEntryPayloadContent& content
             }
             out << "],\"choiceFirstRaw\":" << value.choiceFirstRaw
                 << ",\"choiceLastRaw\":" << value.choiceLastRaw << '}';
+        } else if constexpr (std::is_same_v<Payload, StdFaceChangePayload>) {
+            out << "{\"kind\":\"faceChange\","; writePrefix(out, value.common);
+            out << ",\"optionalResourceKey\":" << value.optionalResourceKey;
+            out << ",\"preserved0cHex\":\"" << bytesHex(value.preserved0c) << '"';
+            out << ",\"timeline\":[";
+            for (std::size_t i = 0U; i < value.timeline.size(); ++i) {
+                if (i != 0U) out << ',';
+                out << "{\"faceSelector\":" << value.timeline[i].faceSelector
+                    << ",\"durationTicks\":" << value.timeline[i].durationTicks << '}';
+            }
+            out << ']';
+            out << ",\"repeatFirst\":" << value.repeatFirst;
+            out << ",\"repeatLast\":" << value.repeatLast;
+            out << '}';
+        } else if constexpr (std::is_same_v<Payload, StdIconControlPayload>) {
+            out << "{\"kind\":\"iconControl\","; writePrefix(out, value.common);
+            out << ",\"preserved08Hex\":\"" << bytesHex(value.preserved08) << '"';
+            out << ",\"controlFlags\":" << value.controlFlags;
+            out << ",\"activationTick\":" << value.activationTick;
+            out << ",\"completionTick\":" << value.completionTick;
+            out << ",\"preserved18Hex\":\"" << bytesHex(value.preserved18) << '"';
+            out << ",\"type1ControlParameter\":" << value.type1ControlParameter;
+            out << ",\"type2ControlParameter\":" << value.type2ControlParameter;
+            out << ",\"preserved1eHex\":\"" << bytesHex(value.preserved1e) << '"';
+            out << '}';
+        } else if constexpr (std::is_same_v<Payload, StdStreamSetPayload>) {
+            out << "{\"kind\":\"streamSet\","; writePrefix(out, value.common);
+            out << ",\"preserved08Hex\":\"" << bytesHex(value.preserved08) << '"';
+            out << ",\"pendingSlotDelay\":" << value.pendingSlotDelay;
+            out << ",\"preserved1eHex\":\"" << bytesHex(value.preserved1e) << '"';
+            out << '}';
+        } else if constexpr (std::is_same_v<Payload, StdTokushutaikiPayload>) {
+            out << "{\"kind\":\"tokushutaiki\","; writePrefix(out, value.common);
+            out << ",\"preserved08Hex\":\"" << bytesHex(value.preserved08) << '"';
+            out << ",\"behaviorFlags\":" << value.behaviorFlags;
+            out << ",\"requestedActionKey\":" << value.requestedActionKey;
+            out << ",\"requestedSecondaryActionKey\":" << value.requestedSecondaryActionKey;
+            out << '}';
+        } else if constexpr (std::is_same_v<Payload, StdSetPausePayload>) {
+            out << "{\"kind\":\"setPause\","; writePrefix(out, value.common);
+            out << ",\"preserved08Hex\":\"" << bytesHex(value.preserved08) << '"';
+            out << ",\"targetActionIds\":[";
+            for (std::size_t i = 0U; i < value.targetActionIds.size(); ++i) {
+                if (i != 0U) out << ',';
+                out << value.targetActionIds[i];
+            }
+            out << ']';
+            out << ",\"triggerTicks\":[";
+            for (std::size_t i = 0U; i < value.triggerTicks.size(); ++i) {
+                if (i != 0U) out << ',';
+                out << value.triggerTicks[i];
+            }
+            out << ']';
+            out << '}';
+        } else if constexpr (std::is_same_v<Payload, StdReviveStopPayload>) {
+            out << "{\"kind\":\"reviveStop\","; writePrefix(out, value.common);
+            out << ",\"preserved08Hex\":\"" << bytesHex(value.preserved08) << '"';
+            out << ",\"enableTick\":" << value.enableTick;
+            out << ",\"disableTick\":" << value.disableTick;
+            out << '}';
+        } else if constexpr (std::is_same_v<Payload, StdCallEffectPayload>) {
+            out << "{\"kind\":\"callEffect\","; writePrefix(out, value.common);
+            out << ",\"preserved08Hex\":\"" << bytesHex(value.preserved08) << '"';
+            out << ",\"activationTick\":" << value.activationTick;
+            out << ",\"effectArgumentA\":" << value.effectArgumentA;
+            out << ",\"effectArgumentB\":" << value.effectArgumentB;
+            out << ",\"targetSelectionMode\":" << static_cast<unsigned>(value.targetSelectionMode);
+            out << ",\"explicitCombatantSlot\":" << static_cast<unsigned>(value.explicitCombatantSlot);
+            out << ",\"repeatDelayTicks\":" << static_cast<unsigned>(value.repeatDelayTicks);
+            out << ",\"preserved19Hex\":\"" << bytesHex(value.preserved19) << '"';
+            out << ",\"effectFlags\":" << value.effectFlags;
+            out << '}';
         } else if constexpr (std::is_same_v<Payload, StdPutModelPayload>) {
             out << "{\"kind\":\"putModel\","; writePrefix(out, value.common);
             out << ",\"mldResourceId\":" << value.mldResourceId
@@ -483,7 +555,7 @@ void writeDocument(std::ostringstream& out, const StdDocument& document) {
 
 std::string StdJsonExporter::toJson(const StdDocumentImportResult& imported) const {
     std::ostringstream out;
-    out << "{\n  \"schema\": \"spice_std_json_export\",\n  \"schemaVersion\": 6,\n  \"ok\": "
+    out << "{\n  \"schema\": \"spice_std_json_export\",\n  \"schemaVersion\": 7,\n  \"ok\": "
         << (imported.ok() ? "true" : "false")
         << ",\n  \"receipt\": ";
     writeReceipt(out, imported.receipt);
@@ -498,7 +570,7 @@ std::string StdJsonExporter::toJson(const StdDocumentImportResult& imported) con
 
 std::string StdJsonExporter::toJson(const StdDocument& document) const {
     std::ostringstream out;
-    out << "{\n  \"schema\": \"spice_std_json_export\",\n  \"schemaVersion\": 6,\n  \"document\": ";
+    out << "{\n  \"schema\": \"spice_std_json_export\",\n  \"schemaVersion\": 7,\n  \"document\": ";
     writeDocument(out, document);
     out << "\n}\n";
     return out.str();
