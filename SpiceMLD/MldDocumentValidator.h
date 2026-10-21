@@ -2,6 +2,7 @@
 
 #include "MldDocumentImporter.h"
 #include "MldTexturePreparation.h"
+#include "MldDeduplication.h"
 
 #include <map>
 #include <vector>
@@ -21,6 +22,7 @@ struct MldWriteTarget {
     MldNativeWriteMode nativeMode{ MldNativeWriteMode::MatchTarget };
     MldTexturePreparationOptions textureOptions{};
     std::map<MldTextureId, MldTexturePreparationOptions> textureOverrides{};
+    MldDeduplicationOptions deduplication{};
 };
 
 enum class MldWriteReadiness { Invalid, Ready };

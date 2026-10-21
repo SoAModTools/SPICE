@@ -2,6 +2,7 @@
 
 #include "MldBlenderIrProjector.h"
 #include "MldDocument.h"
+#include "MldDeduplication.h"
 #include "MldContainerEditor.h"
 #include "MldTextureResolver.h"
 #include "MldTexturePreparation.h"

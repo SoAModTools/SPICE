@@ -48,6 +48,7 @@
     <ClCompile Include="test_spice_modeling_stage5.cpp" />
     <ClCompile Include="test_spiceroot.cpp" />
     <ClCompile Include="test_texture_transcoding.cpp" />
+    <ClCompile Include="test_mld_deduplication.cpp" />
     <ClCompile Include="test_spice_grinder_cli.cpp" />
     <ClCompile Include="test_spice_mix_documents.cpp" />
     <ClCompile Include="..\SpiceGrinder\Cli\CliParser.cpp">

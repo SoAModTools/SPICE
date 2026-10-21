@@ -7,6 +7,8 @@
 #include "Internal/MldNativeAssetLayout.h"
 #include "../SpiceModeling/NinjaEndianConverter.h"
 #include "../SpiceModeling/NinjaTextureListCodec.h"
+#include "../SpicePvm/Decoding/PvrDecoder.h"
+#include "../SpicePvm/Parsing/PvmParser.h"
 #include "../SpiceRoot/Binary/EndianWriter.h"
 #include "../SpiceRoot/Binary/EndianReader.h"
 
@@ -116,7 +118,109 @@ struct EncodedObject {
     std::vector<std::uint8_t> bytes{};
     std::optional<std::uint32_t> textureOffset{};
     bool movedOpaqueAttachments{};
+    bool shareable{};
 };
+
+// Hashes only select candidates. Every hit must pass complete byte and metadata comparison.
+[[nodiscard]] std::uint64_t packageHash(const std::span<const std::uint8_t> bytes) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const auto byte : bytes) { hash ^= byte; hash *= 1099511628211ULL; }
+    return hash;
+}
+
+template <typename Id>
+using PackageCandidates = std::map<std::uint64_t, std::vector<Id>>;
+
+template <typename Id, typename Equivalent>
+[[nodiscard]] std::optional<Id> equivalentPackage(const std::span<const std::uint8_t> bytes,
+    const PackageCandidates<Id>& candidates, Equivalent equivalent) {
+    const auto found = candidates.find(packageHash(bytes));
+    if (found != candidates.end())
+        for (const auto id : found->second) if (equivalent(id)) return id;
+    return std::nullopt;
+}
+
+[[nodiscard]] bool sameMotionInterpretations(const MldMotionResource& a, const MldMotionResource& b) {
+    const auto* first = std::get_if<MldDecodedMotion>(&a.payload);
+    const auto* second = std::get_if<MldDecodedMotion>(&b.payload);
+    if (!first || !second || first->kind != second->kind) return false;
+    const auto includes = [](const auto& left, const auto& right) {
+        return std::all_of(right.variants.begin(), right.variants.end(), [&](const auto& variant) {
+            return std::any_of(left.variants.begin(), left.variants.end(), [&](const auto& candidate) {
+                return candidate.document->targetLayout() == variant.document->targetLayout()
+                    && candidate.document->eulerWidth() == variant.document->eulerWidth();
+            });
+        });
+    };
+    // Order and duplicate semantic variants do not affect native interpretation.
+    return includes(*first, *second) && includes(*second, *first);
+}
+
+[[nodiscard]] bool sameTexturePackage(const MldTexture& a, const MldTexture& b) {
+    return a.encodedBytes == b.encodedBytes && a.encoding == b.encoding
+        && a.hasGlobalIndex == b.hasGlobalIndex && a.globalIndex == b.globalIndex
+        && a.pixelFormat == b.pixelFormat && a.dataFormat == b.dataFormat
+        && a.width == b.width && a.height == b.height && a.hasMipmaps == b.hasMipmaps
+        && a.hasInternalPalette == b.hasInternalPalette && a.paletteFormat == b.paletteFormat
+        && a.nativeRecordWords == b.nativeRecordWords;
+}
+
+[[nodiscard]] bool completeTextureStorage(const MldTexture& texture) {
+    if (texture.encoding == model::MldTextureEncoding::Gvr)
+        return gvm::parsing::decodeGvrMipChain(texture.encodedBytes).valid;
+    if (texture.encoding == model::MldTextureEncoding::Pvr) {
+        const auto parsed = pvm::parsing::parsePvrTexture(texture.encodedBytes);
+        return parsed.sourceRange.size == texture.encodedBytes.size()
+            && pvm::decoding::decodePvrTexture(parsed).status == pvm::model::ParseStatus::Complete;
+    }
+    return false;
+}
+
+void consolidateTextures(MldDocument& document, const std::map<MldTextureId, MldTexture>& prepared,
+    MldDeduplicationReport& report, std::vector<MldDocumentDiagnostic>& diagnostics) {
+    std::map<std::string, std::size_t> nameCounts;
+    for (const auto& archive : document.textureArchives)
+        for (const auto& texture : archive.textures) ++nameCounts[texture.name];
+    PackageCandidates<MldTextureId> candidates;
+    std::map<std::string, std::string> names;
+    std::set<MldTextureId> removed;
+    std::size_t skipped = 0U;
+    for (const auto& archive : document.textureArchives) for (const auto& source : archive.textures) {
+        const auto& texture = prepared.at(source.id);
+        // Native archives are sequential: arbitrary image-address aliases cannot be emitted.
+        // Unknown tails/controls might carry a distinct dependency, even when byte-equal.
+        const bool knownPrefix = texture.alignmentPrefixBytes.empty()
+            || (texture.nativeRecordWords[1] == 0x80000000U
+                && std::all_of(texture.alignmentPrefixBytes.begin(), texture.alignmentPrefixBytes.end(),
+                    [](auto byte) { return byte == 0U; }));
+        if (texture.name.empty() || nameCounts[texture.name] != 1U
+            || !texture.trailingBlockBytes.empty() || !knownPrefix
+            || (texture.nativeRecordWords[1] != 0U && texture.nativeRecordWords[1] != 0x80000000U)) {
+            ++skipped;
+            continue;
+        }
+        const auto representative = equivalentPackage(texture.encodedBytes, candidates, [&](auto id) {
+            if (!sameTexturePackage(texture, prepared.at(id))) return false;
+            if (completeTextureStorage(texture)) return true;
+            ++skipped;
+            return false;
+        });
+        if (representative) {
+            names.emplace(texture.name, prepared.at(*representative).name);
+            removed.insert(texture.id);
+            report.textures.push_back({texture.id, *representative, texture.encodedBytes.size()});
+        } else candidates[packageHash(texture.encodedBytes)].push_back(texture.id);
+    }
+    for (auto& list : document.textureLists) for (auto& name : list.names)
+        if (const auto found = names.find(name); found != names.end()) name = found->second;
+    for (auto& archive : document.textureArchives)
+        std::erase_if(archive.textures, [&](const auto& texture) { return removed.contains(texture.id); });
+    if (skipped) diagnostics.push_back({MldDiagnosticSeverity::Warning,
+        "Texture deduplication left " + std::to_string(skipped)
+        + " record(s) separate: names are empty/ambiguous, decoded image context is unavailable, or opaque attachments/controls are retained."});
+    if (!removed.empty()) diagnostics.push_back({MldDiagnosticSeverity::Warning,
+        "Texture deduplication remaps known entry/model list names and removes redundant sequential archive records; external name or archive-ordinal references are not inferred."});
+}
 
 // Endian detection uses the bounded unit and explicit inspections, never the
 // containing MLD's platform. Endian-symmetric lengths require one valid physical
@@ -180,6 +284,8 @@ struct PreparedResources {
     std::map<MldObjectId, EncodedObject> objects;
     std::map<MldMotionId, std::vector<std::uint8_t>> motions;
     std::map<MldTextureId, MldTexture> textures;
+    // Needed only when image consolidation remaps names and removes archive records.
+    std::optional<MldDocument> packagingDocument;
 };
 
 [[nodiscard]] bool matchesNativeTextureList(const std::vector<std::uint8_t>& bytes,
@@ -286,10 +392,12 @@ struct PreparedResources {
         static_cast<std::uint32_t>(modelOffset), priorList, wrapperEndian.has_value(), wrapperEndian.value_or(endian));
     if (mode == MldNativeWriteMode::MatchTarget
         && !prepareChunks(source, ownership, endian, {}, diagnostics, "Object " + std::to_string(object.id.value))) return std::nullopt;
+    const bool shareable = mode == MldNativeWriteMode::MatchTarget && ownership.owned
+        && ownership.owned->size == source.size();
     // A raw native model without an explicit texture dependency needs no new
     // wrapper. Retaining it also keeps no-edit output at its source extent.
     if (modelOffset == 0U && !object.textureList)
-        return EncodedObject{ std::move(source) };
+        return EncodedObject{ std::move(source), {}, !ownership.opaqueAttachments.empty(), shareable };
     // A bounded native wrapper owns its uninterpreted prefix/gaps/tail too.
     // Retain them when the requested binding already matches the encoded list;
     // rebuilding an unchanged wrapper would otherwise discard those bytes.
@@ -300,7 +408,7 @@ struct PreparedResources {
         if ((!object.textureList && listOffset == 0U)
             || (list != nullptr && listOffset >= 16U && matchesNativeTextureList(source, listOffset, *list))) {
             return EncodedObject{ std::move(source), listOffset == 0U ? std::nullopt
-                : std::optional<std::uint32_t>{listOffset} };
+                : std::optional<std::uint32_t>{listOffset}, !ownership.opaqueAttachments.empty(), shareable };
         }
     }
     EncodedObject result{ std::vector<std::uint8_t>(16U, 0U) };
@@ -340,6 +448,7 @@ struct PreparedResources {
     writeU32(result.bytes, 4U, static_cast<std::uint32_t>(result.bytes.size()), endian);
     writeU32(result.bytes, 8U, result.textureOffset.value_or(0U), endian);
     writeU32(result.bytes, 12U, wrapperFlags, endian);
+    result.shareable = shareable;
     return result;
 }
 
@@ -357,11 +466,28 @@ struct PreparedResources {
     return bytes;
 }
 
-[[nodiscard]] std::optional<PreparedResources> prepareResources(const MldDocument& document,
+[[nodiscard]] std::optional<PreparedResources> prepareResources(const MldDocument& sourceDocument,
     const MldWriteTarget& target, std::vector<MldDocumentDiagnostic>& diagnostics,
-    std::vector<MldTexturePreparationReport>& textureReports) {
+    std::vector<MldTexturePreparationReport>& textureReports, MldDeduplicationReport& deduplication) {
     PreparedResources prepared;
     const auto endian = target.platform == MldPlatform::Dreamcast ? spice::root::Endian::Little : spice::root::Endian::Big;
+    // Compare target images after preparation, then apply output-only name remaps
+    // before encoding model wrappers and their independent texture lists.
+    for (const auto& archive : sourceDocument.textureArchives) for (const auto& texture : archive.textures) {
+        const auto override = target.textureOverrides.find(texture.id);
+        auto converted = MldTexturePreparer::prepare(texture, target.platform,
+            override == target.textureOverrides.end() ? target.textureOptions : override->second);
+        for (const auto& diagnostic : converted.diagnostics)
+            diagnostics.push_back({diagnostic.severity, "Texture " + texture.name + " [" + diagnostic.code + "]: " + diagnostic.message});
+        textureReports.push_back(std::move(converted.report));
+        if (!converted.ok()) return std::nullopt;
+        prepared.textures.emplace(texture.id, std::move(*converted.texture));
+    }
+    if (target.deduplication.textures) {
+        prepared.packagingDocument = sourceDocument;
+        consolidateTextures(*prepared.packagingDocument, prepared.textures, deduplication, diagnostics);
+    }
+    const auto& document = prepared.packagingDocument ? *prepared.packagingDocument : sourceDocument;
     std::set<MldObjectId> objects;
     std::set<MldMotionId> motions;
     for (const auto& entry : document.entries) {
@@ -390,16 +516,6 @@ struct PreparedResources {
         }
         prepared.motions.emplace(id, std::move(*bytes));
     }
-    for (const auto& archive : document.textureArchives) for (const auto& texture : archive.textures) {
-        const auto override = target.textureOverrides.find(texture.id);
-        auto converted = MldTexturePreparer::prepare(texture, target.platform,
-            override == target.textureOverrides.end() ? target.textureOptions : override->second);
-        for (const auto& diagnostic : converted.diagnostics)
-            diagnostics.push_back({diagnostic.severity, "Texture " + texture.name + " [" + diagnostic.code + "]: " + diagnostic.message});
-        textureReports.push_back(std::move(converted.report));
-        if (!converted.ok()) return std::nullopt;
-        prepared.textures.emplace(texture.id, std::move(*converted.texture));
-    }
     return prepared;
 }
 
@@ -415,7 +531,8 @@ struct PreparedResources {
     const MldDocument& document,
     const MldWriteTarget& target,
     std::string& reason, const detail::MldImportState* state,
-    std::vector<MldDocumentDiagnostic>& diagnostics, const PreparedResources& prepared) {
+    std::vector<MldDocumentDiagnostic>& diagnostics, const PreparedResources& prepared,
+    MldDeduplicationReport& deduplication) {
     constexpr std::size_t headerSize = 0x14U;
     constexpr std::size_t entrySize = 0x68U;
     if (document.entries.size() > (std::numeric_limits<std::uint32_t>::max() - headerSize) / entrySize) {
@@ -440,6 +557,11 @@ struct PreparedResources {
     std::unordered_map<std::uint64_t, std::uint32_t> textureListAddresses{};
     std::optional<std::uint32_t> textureArchiveAddress{};
     std::optional<std::uint32_t> firstResourceAddress{};
+    PackageCandidates<MldObjectId> objectCandidates;
+    PackageCandidates<MldMotionId> motionCandidates;
+    PackageCandidates<MldTextureListId> listCandidates;
+    std::map<MldTextureListId, std::vector<std::uint8_t>> listPackages;
+    std::size_t unsharedObjects = 0U, unsharedMotions = 0U;
 
     const auto selected = [&](const auto id) {
         using Id = std::decay_t<decltype(id)>;
@@ -467,6 +589,21 @@ struct PreparedResources {
                 if (resource == nullptr) { ok = false; return; }
                 const auto* encoded = &prepared.objects.at(id);
                 if (encoded->bytes.empty()) { ok = false; return; }
+                if (target.deduplication.objects && !encoded->shareable) ++unsharedObjects;
+                if (target.deduplication.objects && encoded->shareable) {
+                    const auto representative = equivalentPackage(encoded->bytes, objectCandidates, [&](auto other) {
+                        const auto& candidate = prepared.objects.at(other);
+                        return candidate.bytes == encoded->bytes && candidate.textureOffset == encoded->textureOffset;
+                    });
+                    if (representative) {
+                        if (encoded->movedOpaqueAttachments) diagnostics.push_back({MldDiagnosticSeverity::Warning,
+                            "Object deduplication shares a complete byte-equal package with retained opaque attachments; unknown embedded references are not interpreted."});
+                        objectAddresses.emplace(id.value, objectAddresses.at(representative->value));
+                        deduplication.objects.push_back({id, *representative, encoded->bytes.size()});
+                        return;
+                    }
+                    objectCandidates[packageHash(encoded->bytes)].push_back(id);
+                }
                 if (encoded->movedOpaqueAttachments) diagnostics.push_back({ MldDiagnosticSeverity::Warning,
                     "Repacked object retains opaque attachments; unknown embedded references are not repaired." });
                 const auto address = appendAligned(file.decodedBytes, encoded->bytes);
@@ -485,6 +622,21 @@ struct PreparedResources {
                 const auto* resource = findById(document.motions, id);
                 if (!resource) { ok = false; return; }
                 const auto* encoded = &prepared.motions.at(id);
+                if (target.deduplication.motions && (target.nativeMode != MldNativeWriteMode::MatchTarget
+                    || !std::holds_alternative<MldDecodedMotion>(resource->payload))) ++unsharedMotions;
+                if (target.deduplication.motions && target.nativeMode == MldNativeWriteMode::MatchTarget
+                    && std::holds_alternative<MldDecodedMotion>(resource->payload)) {
+                    const auto representative = equivalentPackage(*encoded, motionCandidates, [&](auto other) {
+                        return prepared.motions.at(other) == *encoded
+                            && sameMotionInterpretations(*resource, *findById(document.motions, other));
+                    });
+                    if (representative) {
+                        motionAddresses.emplace(id.value, motionAddresses.at(representative->value));
+                        deduplication.motions.push_back({id, *representative, encoded->size()});
+                        return;
+                    }
+                    motionCandidates[packageHash(*encoded)].push_back(id);
+                }
                 const auto address = appendAligned(file.decodedBytes, *encoded);
                 if (address == std::numeric_limits<std::uint32_t>::max()) { ok = false; return; }
                 motionAddresses.emplace(id.value, address);
@@ -530,6 +682,22 @@ struct PreparedResources {
                     [&](const auto& entry) { return entry.textureList == id; })) return;
                 const auto* resource = findById(document.textureLists, id);
                 if (resource == nullptr) { ok = false; return; }
+                if (target.deduplication.textureLists) {
+                    // Relative encoding is independent of placement; direct entry lists
+                    // are compared here before absolute pointers are assigned below.
+                    const auto package = buildTextureList(*resource, file.endian);
+                    if (!package) { ok = false; return; }
+                    const auto representative = equivalentPackage(*package, listCandidates,
+                        [&](auto other) { return listPackages.at(other) == *package; });
+                    if (representative) {
+                        textureListAddresses.emplace(id.value, textureListAddresses.at(representative->value));
+                        const auto payloadSize = spice::root::EndianReader(*package, file.endian).read_u32(4U);
+                        deduplication.textureLists.push_back({id, *representative, payloadSize});
+                        return;
+                    }
+                    listPackages.emplace(id, *package);
+                    listCandidates[packageHash(*package)].push_back(id);
+                }
                 const auto encoded = buildEntryTextureList(*resource, file.endian,
                     (file.decodedBytes.size() + 3U) & ~std::size_t{3U});
                 if (!encoded.has_value()) { ok = false; return; }
@@ -595,6 +763,10 @@ struct PreparedResources {
         }
     }
 
+    if (unsharedObjects || unsharedMotions) diagnostics.push_back({MldDiagnosticSeverity::Warning,
+        "Native deduplication left " + std::to_string(unsharedObjects) + " object(s) and "
+        + std::to_string(unsharedMotions)
+        + " motion(s) separate: complete native ownership, target verification and decoded motion context are required."});
     bool listsFit = true;
     const auto appendList = [&](std::vector<std::uint32_t> values, const bool presentEmpty) -> std::shared_ptr<model::U32List> {
         if (values.empty() && !presentEmpty) return {};
@@ -733,19 +905,21 @@ bool MldDocumentWriteResult::ok() const noexcept {
 }
 
 MldDocumentWriteResult MldDocumentWriter::write(
-    const MldDocument& document,
+    const MldDocument& sourceDocument,
     const MldWriteTarget& target,
     const MldImportReceipt* receipt) {
     MldDocumentWriteResult result{};
-    const auto validation = MldDocumentValidator::validate(document, target, receipt);
+    const auto validation = MldDocumentValidator::validate(sourceDocument, target, receipt);
     result.diagnostics = validation.diagnostics;
     if (!validation.ok()) return result;
-    const auto prepared = prepareResources(document, target, result.diagnostics, result.textures);
+    MldDeduplicationReport deduplication;
+    const auto prepared = prepareResources(sourceDocument, target, result.diagnostics, result.textures, deduplication);
     if (!prepared) {
         result.diagnostics.push_back({ MldDiagnosticSeverity::Error, "Failed to prepare selected native MLD resources or textures." });
         return result;
     }
-    if (target.layout == MldContainerLayout::Rebuild || receipt == nullptr || !receipt->state_
+    const auto& document = prepared->packagingDocument ? *prepared->packagingDocument : sourceDocument;
+    if (target.deduplication.enabled() || target.layout == MldContainerLayout::Rebuild || receipt == nullptr || !receipt->state_
         || !canPreserve(document, *receipt, *receipt->state_, *prepared)) {
         if (document.hasOpaqueContent()) result.diagnostics.push_back({ MldDiagnosticSeverity::Warning,
             "Rebuild copies retained opaque bytes verbatim at new locations; unknown embedded references and byte order are not repaired." });
@@ -758,7 +932,7 @@ MldDocumentWriteResult MldDocumentWriter::write(
         }
         std::string reason{};
         auto output = buildConstructiveFile(document, target, reason,
-            receipt && receipt->state_ ? receipt->state_.get() : nullptr, result.diagnostics, *prepared);
+            receipt && receipt->state_ ? receipt->state_.get() : nullptr, result.diagnostics, *prepared, deduplication);
         if (!output.has_value()) {
             result.diagnostics.push_back({ MldDiagnosticSeverity::Error, std::move(reason) });
             return result;
@@ -771,7 +945,14 @@ MldDocumentWriteResult MldDocumentWriter::write(
             .nativeUnitsPreparedForTarget = target.nativeMode == MldNativeWriteMode::MatchTarget,
         });
         for (const auto& diagnostic : written.diagnostics) result.diagnostics.push_back(convertDiagnostic(diagnostic));
-        if (written.ok()) result.bytes = written.bytes;
+        if (written.ok()) {
+            result.bytes = written.bytes;
+            result.deduplication = std::move(deduplication);
+            if (!result.deduplication.objects.empty() || !result.deduplication.motions.empty()
+                || !result.deduplication.textureLists.empty() || !result.deduplication.textures.empty())
+                result.diagnostics.push_back({MldDiagnosticSeverity::Warning,
+                    "Deduplicated output shares physical resources; native runtime mutation or external ordinal/name dependencies may observe sharing. Disable the relevant optimization to retain separate storage."});
+        }
         return result;
     }
 

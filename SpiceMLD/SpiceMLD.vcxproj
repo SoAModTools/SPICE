@@ -123,6 +123,7 @@
     <ClInclude Include="Internal\MldNativeAssetLayout.h" />
     <ClInclude Include="Internal\MldResourceEncoding.h" />
     <ClInclude Include="MldContainerEditor.h" />
+    <ClInclude Include="MldDeduplication.h" />
     <ClInclude Include="Model\MldDiagnostics.h" />
     <ClInclude Include="Model\MldGroundModel.h" />
     <ClInclude Include="Model\MldGroundEditing.h" />

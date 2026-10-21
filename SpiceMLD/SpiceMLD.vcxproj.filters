@@ -34,6 +34,7 @@
     <ClInclude Include="Internal\MldNativeAssetLayout.h" />
     <ClInclude Include="Internal\MldResourceEncoding.h" />
     <ClInclude Include="MldContainerEditor.h" />
+    <ClInclude Include="MldDeduplication.h" />
     <ClInclude Include="MldDocumentImporter.h" />
     <ClInclude Include="MldMotionFrameProjector.h" />
     <ClInclude Include="MldMotionListProjection.h" />

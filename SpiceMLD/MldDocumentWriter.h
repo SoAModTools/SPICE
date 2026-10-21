@@ -11,6 +11,8 @@ struct MldDocumentWriteResult {
     std::vector<std::uint8_t> bytes{};
     std::vector<MldDocumentDiagnostic> diagnostics{};
     std::vector<MldTexturePreparationReport> textures{};
+    // Populated only for successfully emitted output. IDs refer to the input document.
+    MldDeduplicationReport deduplication{};
     [[nodiscard]] bool ok() const noexcept;
 };
 
