@@ -195,4 +195,13 @@
       <Filter>Parsing</Filter>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="MldContracts.h" />
+    <ClInclude Include="MldContractInspector.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="MldContracts.cpp" />
+    <ClCompile Include="MldBuiltinContracts.cpp" />
+    <ClCompile Include="MldContractInspector.cpp" />
+  </ItemGroup>
 </Project>

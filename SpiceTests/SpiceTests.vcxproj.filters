@@ -59,4 +59,7 @@
     <None Include="test_spice_blender_lookup_image_runtime.py" />
     <None Include="test_spice_blender_ir_importer.py" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="test_mld_contracts.cpp" />
+  </ItemGroup>
 </Project>

@@ -123,6 +123,7 @@
     <ClCompile Include="test_pvm.cpp" />
     <ClCompile Include="test_texture_transcoding.cpp" />
     <ClCompile Include="test_mld_deduplication.cpp" />
+    <ClCompile Include="test_mld_contracts.cpp" />
     <ClCompile Include="test_mld_canonical.cpp" />
     <ClCompile Include="test_mld_endian.cpp" />
     <ClCompile Include="test_mld_patching.cpp" />

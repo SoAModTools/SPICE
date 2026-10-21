@@ -97,6 +97,8 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="MldContracts.h" />
+    <ClInclude Include="MldContractInspector.h" />
     <ClInclude Include="MldBlenderIrProjector.h" />
     <ClInclude Include="MldTextureResolver.h" />
     <ClInclude Include="MldDocument.h" />
@@ -148,6 +150,9 @@
     <ClInclude Include="SpiceMLD.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="MldContracts.cpp" />
+    <ClCompile Include="MldBuiltinContracts.cpp" />
+    <ClCompile Include="MldContractInspector.cpp" />
     <ClCompile Include="MldBlenderIrProjector.cpp" />
     <ClCompile Include="MldTextureResolver.cpp" />
     <ClCompile Include="MldDocument.cpp" />
