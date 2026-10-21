@@ -5,6 +5,7 @@
   <ItemGroup>
     <ClCompile Include="..\third-party\googletest-1.17.0\googletest\src\gtest-all.cc" />
     <ClCompile Include="run_tests.cpp" />
+    <ClCompile Include="test_ninja_endian_converter.cpp" />
     <ClCompile Include="test_aklz.cpp" />
     <ClCompile Include="test_content_graph.cpp" />
     <ClCompile Include="test_ect_parser.cpp" />

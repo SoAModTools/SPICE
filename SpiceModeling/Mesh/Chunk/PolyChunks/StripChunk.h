@@ -70,6 +70,7 @@ public:
     [[nodiscard]] static StripChunk read(const spice::modeling::Structs::EndianStackReader& reader,
                                          std::uint32_t& address) {
         const std::uint16_t header = reader.read_u16(address);
+        if (reader.collecting()) reader.describe_numeric(address + 2U, 2U);
         const std::uint16_t header2 = reader.read_u16(address + 4u);
         const auto readType = static_cast<PolyChunkType>(header & 0xFFu);
         const auto polyCount = static_cast<std::uint16_t>(header2 & 0x3FFFu);

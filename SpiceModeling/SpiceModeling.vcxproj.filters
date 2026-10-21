@@ -2,6 +2,10 @@
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <ClInclude Include="ModelDocument.h" />
+    <ClInclude Include="NinjaEndianConverter.h" />
+    <ClInclude Include="Internal\NativeFieldCollector.h" />
+    <ClInclude Include="File\NinjaPof0.h" />
+    <ClInclude Include="File\NinjaTextureList.h" />
     <ClInclude Include="MotionDocument.h" />
     <Filter Include="Source Files">
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
@@ -55,6 +59,7 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="NinjaEndianConverter.cpp" />
     <ClCompile Include="ModelDocument.cpp" />
     <ClCompile Include="MotionDocument.cpp" />
     <ClInclude Include="Animation\Enums.h">

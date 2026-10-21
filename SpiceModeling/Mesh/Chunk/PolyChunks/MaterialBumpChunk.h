@@ -25,6 +25,7 @@ public:
     [[nodiscard]] static MaterialBumpChunk read(const spice::modeling::Structs::EndianStackReader& reader,
                                                 std::uint32_t address) {
         const std::uint16_t header = reader.read_u16(address);
+        if (reader.collecting()) reader.describe_numeric(address + 2U, 2U);
         address += 4u;
 
         MaterialBumpChunk result;

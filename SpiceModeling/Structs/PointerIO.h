@@ -16,6 +16,7 @@ namespace spice::modeling::Structs::PointerIO {
     std::uint32_t address,
     std::uint32_t imageBase) {
     const std::uint32_t raw = reader.read_u32(address);
+    reader.describe_pointer(address, raw, imageBase, false, true);
     if (is_null_pointer(raw)) {
         return std::nullopt;
     }
@@ -28,6 +29,7 @@ namespace spice::modeling::Structs::PointerIO {
     std::uint32_t address,
     std::uint32_t imageBase) {
     const std::uint32_t raw = reader.read_u32(address);
+    reader.describe_pointer(address, raw, imageBase, true, true);
     if (is_null_pointer(raw)) {
         return std::nullopt;
     }
@@ -40,6 +42,7 @@ namespace spice::modeling::Structs::PointerIO {
     std::uint32_t address,
     std::uint32_t imageBase) {
     const std::uint32_t raw = reader.read_u32(address);
+    reader.describe_pointer(address, raw, imageBase, true, true);
     if (raw == UINT32_MAX) {
         return UINT32_MAX;
     }

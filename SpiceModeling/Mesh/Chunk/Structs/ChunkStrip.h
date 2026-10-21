@@ -24,7 +24,7 @@ struct ChunkStrip {
                                      bool hasColor,
                                      int triangleAttributeCount) const {
         const std::uint32_t structSize = static_cast<std::uint32_t>(
-            2u + (texcoordCount * 4u) + (hasNormal ? 12u : 0u) + (hasColor ? 4u : 0u));
+            2u + (texcoordCount * 4u) + (hasNormal ? 6u : 0u) + (hasColor ? 4u : 0u));
         const auto triangleCount = corners.size() > 2u ? corners.size() - 2u : 0u;
         return static_cast<std::uint32_t>(
             2u + (corners.size() * structSize) + (triangleCount * triangleAttributeCount * 2u));

@@ -2,6 +2,7 @@
 
 #include "ModelDocument.h"
 #include "MotionDocument.h"
+#include "NinjaEndianConverter.h"
 
 namespace spice::modeling {
 

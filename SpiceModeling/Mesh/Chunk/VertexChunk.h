@@ -39,10 +39,14 @@ public:
         const auto attribs = static_cast<std::uint8_t>((header1 >> 8u) & 0xFFu);
         const auto type = static_cast<VertexChunkType>(header1 & 0xFFu);
         if (!is_valid(type) || type == VertexChunkType::End || type == VertexChunkType::Null) {
+            if (!is_valid(type)) reader.describe_unresolved(address, 4U, "Vertex command has no native field description.");
             throw std::runtime_error("invalid vertex chunk type");
         }
 
         const std::uint32_t header2 = reader.read_u32(address + 4u);
+        const auto start = address;
+        const auto declaredBytes = (static_cast<std::uint64_t>(header1 >> 16U) + 1U) * 4U;
+        if (reader.collecting()) reader.describe_record(start, declaredBytes);
         VertexChunk result;
         result.type = type;
         result.attributes = attribs;
@@ -56,6 +60,7 @@ public:
 
         for (auto& vertex : result.vertices) {
             vertex.position = spice::modeling::Structs::EndianIOExtensions::read_vector3(reader, address);
+            if (vec4 && reader.collecting()) reader.describe_numeric(address, 4U);
             address += vec4;
 
             if (!hasNormal) {
@@ -74,6 +79,7 @@ public:
                 address += 4u;
             } else {
                 vertex.normal = spice::modeling::Structs::EndianIOExtensions::read_vector3(reader, address);
+                if (vec4 && reader.collecting()) reader.describe_numeric(address, 4U);
                 address += vec4;
             }
 
@@ -100,6 +106,11 @@ public:
                 break;
             case VertexChunkType::Intensity:
             case VertexChunkType::NormalIntensity:
+                // Ninja D16/S16 intensity storage: two independent 16-bit values.
+                if (reader.collecting()) {
+                    reader.describe_numeric(address, 2U);
+                    reader.describe_numeric(address + 2U, 2U);
+                }
                 vertex.diffuse = spice::modeling::Structs::Color(0, 0, 0);
                 vertex.specular = spice::modeling::Structs::Color(0, 0, 0);
                 address += 4u;
@@ -117,6 +128,8 @@ public:
             }
         }
 
+        if (reader.collecting() && static_cast<std::uint64_t>(address) != start + declaredBytes)
+            throw std::runtime_error("vertex records do not match the encoded size");
         return result;
     }
 
@@ -130,6 +143,7 @@ public:
 
         for (VertexChunkType type = readType(); type != VertexChunkType::End; type = readType()) {
             if (type == VertexChunkType::Null) {
+                if (reader.collecting()) reader.describe_numeric(address + 4U, 4U);
                 result.push_back(std::nullopt);
                 address += 8u;
                 continue;

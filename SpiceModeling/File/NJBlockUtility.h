@@ -85,14 +85,15 @@ public:
     }
 
     [[nodiscard]] static NJBlockScanResult ScanBlocks(std::span<const std::byte> data,
-                                                      std::uint32_t address = 0) {
+                                                      std::uint32_t address = 0,
+                                                      std::optional<::spice::modeling::Structs::Endian> sourceEndian = std::nullopt) {
         NJBlockScanResult result;
         if (address + 8u > data.size()) {
             result.diagnostics.push_back("address_out_of_range");
             return result;
         }
 
-        result.size_endian = CheckBigEndian32(data, address + 4u) ? ::spice::modeling::Structs::Endian::Big : ::spice::modeling::Structs::Endian::Little;
+        result.size_endian = sourceEndian.has_value() ? *sourceEndian : (CheckBigEndian32(data, address + 4u) ? ::spice::modeling::Structs::Endian::Big : ::spice::modeling::Structs::Endian::Little);
         ::spice::modeling::Structs::EndianStackReader headerReader(data, ::spice::modeling::Structs::Endian::Little);
         ::spice::modeling::Structs::EndianStackReader sizeReader(data, result.size_endian);
 

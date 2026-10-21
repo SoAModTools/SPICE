@@ -43,6 +43,7 @@ public:
                                             std::uint32_t& address) {
         const std::uint16_t header = reader.read_u16(address);
         const auto readType = static_cast<PolyChunkType>(header & 0xFFu);
+        if (reader.collecting()) reader.describe_numeric(address + 2U, 2U);
         address += 4u;
 
         MaterialChunk result;

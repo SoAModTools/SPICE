@@ -87,6 +87,8 @@ struct Motion {
                                      const MotionTargetLayout& targetLayout,
                                      std::uint32_t imageBase,
                                      EulerRecordWidth eulerWidth = EulerRecordWidth::Full32) {
+        reader.describe_record(address, StructSize);
+        if (reader.collecting()) reader.describe_numeric(address + 12U, 4U);
         std::uint32_t keyframeAddress = read_motion_pointer(reader, address, imageBase).value_or(0);
         const std::uint32_t declaredFrameCount = reader.read_u32(address + 4);
         const auto keyframeType = static_cast<KeyframeAttributes>(reader.read_u16(address + 8));

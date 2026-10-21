@@ -109,7 +109,7 @@ struct Keyframes {
     case KeyframeAttributes::Intensity:
         return 8;
     case KeyframeAttributes::Spot:
-        return 24;
+        return 20;
     case KeyframeAttributes::Point:
         return 12;
     case KeyframeAttributes::QuaternionRotation:
@@ -125,6 +125,7 @@ struct Keyframes {
     std::uint32_t address,
     std::uint32_t imageBase) {
     const std::uint32_t raw = reader.read_u32(address);
+    reader.describe_pointer(address, raw, imageBase);
     if (raw == 0) {
         return std::nullopt;
     }
@@ -200,6 +201,14 @@ inline void update_summary(Keyframes& result,
         const std::uint32_t frame = reader.read_u32(address);
         const auto vectorAddress = read_motion_pointer(reader, address + 4U, imageBase);
         if (vectorAddress.has_value()) {
+            // Describe raw references before frame-keyed maps or LUTs discard aliases.
+            if (reader.collecting() && expectedArrayCount.has_value()) {
+                reader.describe_record(*vectorAddress, static_cast<std::uint64_t>(*expectedArrayCount) * 12U);
+                for (std::uint32_t element = 0; element < *expectedArrayCount; ++element) {
+                    for (std::uint32_t component = 0; component < 3U; ++component)
+                        reader.describe_numeric(*vectorAddress + element * 12U + component * 4U, 4U);
+                }
+            }
             frameAddresses.emplace(frame, *vectorAddress);
         }
         address += 8U;
@@ -297,7 +306,7 @@ inline void update_summary(Keyframes& result,
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint32_t frame = reader.read_u32(address);
         result.emplace(frame, Spotlight::read(reader, address + 4U));
-        address += 8U + Spotlight::StructSize;
+        address += 4U + Spotlight::StructSize;
     }
     return result;
 }
@@ -327,6 +336,10 @@ inline void read_channel_values(Keyframes& result,
                                 std::optional<std::uint32_t> vertexCount = std::nullopt,
                                 std::optional<std::uint32_t> normalCount = std::nullopt) {
     using Structs::FloatIOType;
+    if (reader.collecting()) {
+        const auto stride = flag == KeyframeAttributes::EulerRotation && shortRot ? 8U : keyframe_entry_size(flag);
+        reader.describe_record(setAddress, static_cast<std::uint64_t>(frameCount) * stride);
+    }
     switch (flag) {
     case KeyframeAttributes::Position:
         result.position = read_vector3_set(reader, setAddress, frameCount, FloatIOType::Float);
@@ -399,6 +412,7 @@ inline void read_channel_values(Keyframes& result,
     std::optional<std::uint32_t> vertexCount = std::nullopt,
     std::optional<std::uint32_t> normalCount = std::nullopt) {
     const int channels = channel_count(type);
+    if (reader.collecting()) reader.describe_record(address, static_cast<std::uint64_t>(channels) * 8U);
     std::uint32_t keyframePointerArray = address;
     std::uint32_t keyframeCountArray = address + static_cast<std::uint32_t>(4 * channels);
 
@@ -409,6 +423,7 @@ inline void read_channel_values(Keyframes& result,
         }
 
         const auto setAddress = read_motion_pointer(reader, keyframePointerArray, imageBase);
+        if (reader.collecting()) reader.describe_numeric(keyframeCountArray, 4U);
         if (setAddress.has_value()) {
             const std::uint32_t frameCount = reader.read_u32(keyframeCountArray);
             if (frameCount > 0) {

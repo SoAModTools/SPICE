@@ -66,6 +66,7 @@ public:
         result->source_address = address;
         result->label = "attach_0x" + hex_address(address);
         context.attaches.emplace(address, result);
+        reader.describe_record(address, 0x18U);
 
         if (const auto vertexAddress = read_pointer(reader, address, context.image_base)) {
             result->vertex_chunks_address = *vertexAddress;

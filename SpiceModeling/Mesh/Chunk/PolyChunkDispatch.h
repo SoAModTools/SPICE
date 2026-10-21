@@ -31,6 +31,7 @@ namespace spice::modeling::Mesh::Chunk {
     const auto attribs = static_cast<std::uint8_t>(header >> 8u);
 
     if (!is_valid(type) || type == PolyChunkType::End || type == PolyChunkType::Null) {
+        if (!is_valid(type)) reader.describe_unresolved(address, 2U, "Polygon command has no native field description.");
         throw std::runtime_error("invalid poly chunk type");
     }
 
@@ -97,6 +98,23 @@ namespace spice::modeling::Mesh::Chunk {
     }
 
     chunk->attributes = attribs;
+    if (reader.collecting()) {
+        if (static_cast<unsigned>(type) >= 16U) {
+            const auto declared = static_cast<std::uint64_t>(reader.read_u16(chunkAddress + 2U)) * 2U + 4U;
+            // Sized strip records can include one zero word for four-byte alignment.
+            // Normal semantic reading historically sees it as a null command; the
+            // storage description accounts for it inside the declared strip extent.
+            if (static_cast<unsigned>(type) >= 64U && declared == address - chunkAddress + 2U
+                && (static_cast<std::uint64_t>(chunkAddress) + declared) % 4U == 0U
+                && reader.read_u8(address) == 0U && reader.read_u8(address + 1U) == 0U) {
+                reader.describe_bytes(address, 2U, "strip alignment word");
+                address += 2U;
+            }
+            if (declared != address - chunkAddress)
+                throw std::runtime_error("polygon records do not match the encoded size");
+        }
+        reader.describe_record(chunkAddress, address - chunkAddress, 2U);
+    }
     return chunk;
 }
 

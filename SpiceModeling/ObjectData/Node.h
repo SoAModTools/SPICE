@@ -33,6 +33,7 @@ struct NodeReadContext {
     bool read_attach = false;
     spice::modeling::Mesh::AttachReadContext attach_context {};
     std::unordered_map<std::uint32_t, NodePtr> nodes;
+    std::unordered_set<std::uint32_t> active;
 };
 
 struct NodeGraphValidation {
@@ -385,6 +386,8 @@ public:
                                       Enums::ModelFormat format,
                                       NodeReadContext& context) {
         (void)format;
+        if (reader.collecting() && context.active.contains(address))
+            throw std::runtime_error("cyclic native node hierarchy");
         if (const auto cached = context.nodes.find(address); cached != context.nodes.end()) {
             return cached->second;
         }
@@ -393,9 +396,11 @@ public:
         result->source_address = address;
         result->label = "object_0x" + hex_address(address);
         context.nodes.emplace(address, result);
+        if (reader.collecting()) context.active.insert(address);
 
         const auto attributes = static_cast<Enums::NodeAttributes>(reader.read_u32(address));
         result->set_all_node_attributes(attributes, Enums::RotationUpdateMode::Keep);
+        reader.describe_record(address, result->use_quaternion_rotation() ? 0x38U : StructSize);
         if (const auto attachAddress = read_pointer(reader, address + 4u, context.image_base)) {
             result->attach_address = *attachAddress;
             if (context.read_attach) {
@@ -427,6 +432,7 @@ public:
             result->set_next(read(reader, *siblingAddress, format, context));
         }
 
+        if (reader.collecting()) context.active.erase(address);
         return result;
     }
 

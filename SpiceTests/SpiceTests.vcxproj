@@ -159,6 +159,7 @@
     <ClCompile Include="..\SpiceGrinder\Cli\CliParser.cpp">
       <Link>SpiceGrinder\CliParser.cpp</Link>
     </ClCompile>
+    <ClCompile Include="test_ninja_endian_converter.cpp" />
     <ClCompile Include="test_spice_modeling_stage1.cpp" />
     <ClCompile Include="test_spice_modeling_stage2.cpp" />
     <ClCompile Include="test_spice_modeling_stage3.cpp" />

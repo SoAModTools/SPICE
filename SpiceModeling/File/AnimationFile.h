@@ -1,5 +1,7 @@
 #pragma once
 
+#include "File/NinjaPof0.h"
+
 #include "Animation/Motion.h"
 #include "File/FileHeaders.h"
 #include "File/NinjaMotionBlock.h"
@@ -384,53 +386,17 @@ private:
         };
         const auto encodedStart = pof.offset + 8U;
         const auto encodedEnd = static_cast<std::uint32_t>(end64);
-        std::uint32_t cursor = encodedStart;
-        std::uint64_t pointerWords = 0;
-        while (cursor < encodedEnd) {
-            const auto first = static_cast<std::uint8_t>(data[cursor]);
-            const auto kind = static_cast<std::uint8_t>(first & 0xC0U);
-            std::uint32_t width = 0;
-            std::uint32_t deltaWords = 0;
-            if (kind == 0x40U) {
-                width = 1U;
-                deltaWords = first & 0x3FU;
-            } else if (kind == 0x80U) {
-                width = 2U;
-                if (cursor + width > encodedEnd) {
-                    result.diagnostics.push_back({true, "truncated two-byte POF0 delta", cursor});
-                    return;
-                }
-                deltaWords = (static_cast<std::uint32_t>(first & 0x3FU) << 8U) |
-                    static_cast<std::uint8_t>(data[cursor + 1U]);
-            } else if (kind == 0xC0U) {
-                width = 4U;
-                if (cursor + width > encodedEnd) {
-                    result.diagnostics.push_back({true, "truncated four-byte POF0 delta", cursor});
-                    return;
-                }
-                deltaWords = (static_cast<std::uint32_t>(first & 0x3FU) << 24U) |
-                    (static_cast<std::uint32_t>(static_cast<std::uint8_t>(data[cursor + 1U])) << 16U) |
-                    (static_cast<std::uint32_t>(static_cast<std::uint8_t>(data[cursor + 2U])) << 8U) |
-                    static_cast<std::uint8_t>(data[cursor + 3U]);
-            } else if (first == 0U) {
-                ++cursor;
-                continue;
-            } else {
-                result.diagnostics.push_back({true, "invalid POF0 delta prefix", cursor});
-                ++cursor;
+        const auto decoded = decodeNinjaPof0(data.subspan(encodedStart, encodedEnd - encodedStart));
+        for (const auto& issue : decoded.issues)
+            result.diagnostics.push_back({true, issue.message, encodedStart + issue.offset});
+        for (const auto& entry : decoded.entries) {
+            const auto cursor = encodedStart + entry.encodedOffset;
+            const auto width = entry.encodedSize;
+            const auto pointerOffset = entry.pointerOffset;
+            if (static_cast<std::uint64_t>(pointerOffset) + 4U > payloadSize) {
+                result.diagnostics.push_back({true, "POF0 pointer field is outside motion payload", cursor});
                 continue;
             }
-
-            pointerWords += deltaWords;
-            const auto pointerOffset64 = pointerWords * 4ULL;
-            if (pointerOffset64 + 4ULL > payloadSize ||
-                pointerOffset64 > std::numeric_limits<std::uint32_t>::max()) {
-                result.diagnostics.push_back({
-                    true, "POF0 pointer field is outside motion payload", cursor});
-                cursor += width;
-                continue;
-            }
-            const auto pointerOffset = static_cast<std::uint32_t>(pointerOffset64);
             const auto rawPointer = reader.read_u32(payloadOffset + pointerOffset);
             std::optional<std::uint32_t> resolved{};
             if (rawPointer != 0U) {
@@ -452,7 +418,6 @@ private:
                 .raw_pointer = rawPointer,
                 .resolved_payload_offset = resolved,
             });
-            cursor += width;
         }
     }
 
