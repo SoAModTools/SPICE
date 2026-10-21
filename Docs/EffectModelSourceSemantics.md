@@ -27,9 +27,7 @@ Combined type `0x00030053` has a `0x90`-byte payload. The projection exposes:
 | `0x10` | Native-endian u32 | Attachment flags, retaining every unknown bit |
 | `0x14` | Native-endian signed i16 | Delay field; no scheduling behavior is implied |
 
-`meshOrdinal` is explicitly zero for this producer on the six qualified releases.
-It is a statically qualified builder argument, not a serialized field or a digit
-extracted from the key. Other structured fields do not expand this source-reference projection.
+`meshOrdinal` is explicitly zero for this producer on the six qualified releases. It is a statically qualified builder argument, not a serialized field or a digit extracted from the key. Other structured fields do not expand this source-reference projection.
 
 The full payload is now `StdPutModelMinusPayload` in `StdDocument`, separate from ordinary `StdPutModelPayload` (`0x00030003`, size `0x194`). It exposes all established source fields and explicit preserved spans; editing and native writing follow the [structured payload contracts](StdStructuredPayloads.md). STD JSON schema 8 exports those fields. This source projection still exposes only the qualified reference subset above and still requires an unchanged native source. Malformed type53 loader extents are rejected at import.
 

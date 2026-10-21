@@ -34,7 +34,7 @@ Bytes after the declared span are retained as a separate optional file trailer. 
 
 The following earlier codecs are part of the [complete 112-descriptor catalog](StdFileRecords.md):
 
-| Combined type | Binary name | Loader size | Complete semantic codec |
+| Combined type | Binary name | Loader size | Structured source codec |
 | --- | --- | ---: | ---: |
 | 0x00030002 | SPARC | 0x164 | Yes |
 | 0x00030003 | PUTMODEL | 0x194 | Yes |
@@ -48,7 +48,7 @@ The following earlier codecs are part of the [complete 112-descriptor catalog](S
 | 0x00030032 | EFFECT WAIT | 0x14 | Yes |
 | 0x00030036 | SE REQUEST | 0x2C | Yes |
 
-Loader extent and SPICE codec coverage are separate facts. 110 researched keys have fixed sizes used by the game loader; two END CODE descriptors have no fixed extent. A missing or differently sized recognized payload is malformed. 106 keys use structured payloads, with two physical aliases and four fixed-size opaque null/stub handlers. [Partially decoded structured commands](StdStructuredPayloads.md) retain receipt-bound, same-byte-order and same-profile spans. Genuinely unrecognized commands retain bounded opaque payloads and remain receipt-bound and same-byte-order only.
+Loader extent and SPICE codec coverage are separate facts. 110 researched keys have fixed sizes used by the game loader; two END CODE descriptors have no fixed extent. A command with a fixed extent requires a payload of exactly that size. Of the 110 fixed-size keys, 106 use structured payloads, including two physical aliases; four retain opaque null/stub payloads. [Partially decoded structured commands](StdStructuredPayloads.md) retain receipt-bound, same-byte-order and same-profile spans. Genuinely unrecognized commands retain bounded opaque payloads and remain receipt-bound, same-byte-order, and same-profile only.
 
 SPARC exposes its scalar and vector region through +0x5F. Its +0x08 word is a decimal-packed MLD filename key, and a formatting helper returns the intrinsic E-family or M-family filename when representable. Asset existence is intentionally consumer-owned. The fixed region from +0x60 through +0x15F is 64 signed `{ selectorValue, durationTicks }` entries; the separate signed fields at +0x160/+0x162 are retained as `sequenceFirstRaw`/`sequenceLastRaw`. Every physical slot remains editable and serializable. SPARC is relocatable within its original receipt, byte order, and source profile context; `+0x0C` remains raw. See [SPARC source layout](SparcSourceLayout.md) for the corrected offsets, API changes, and qualification limits.
 
@@ -58,7 +58,7 @@ PUTMODEL and MOVE MODEL expose their encoded MLD resource identities without res
 
 MOVE MODEL condition bits `0x1000` and `0x8000` are structurally supported by the inspected reader but were absent from the surveyed corpus. They remain valid and representable; corpus absence does not produce a structural validation warning or an invented legality rule.
 
-PUTMODEL bytes +0x192..+0x193 are an established raw byte pair. They are copied in physical order and are never byte-swapped. Unlike an opaque payload, this fixed-width field has a known cross-platform writing rule and does not require a receipt.
+PUTMODEL bytes +0x192..+0x193 remain a raw byte pair copied in physical order. Together with the unresolved +0x0C span, they require the original native receipt, source byte order, and source profile context. Their fixed width does not qualify arbitrary target conversion.
 
 MOTION PAUSE exposes its pause flags and start/end frames. Bit `0x8000` selects the established latching state-request path. The game adds common command flag `0x2000` only to a runtime copy; SpiceStd preserves the serialized command flags and never synthesizes that bit.
 
@@ -70,12 +70,12 @@ The shared model-flag helpers expose only reader-established behavior: low-nibbl
 
 System Camera stores a bit-exact f32 mode parameter at +0x14; +0x18 is a signed start frame and +0x1A is a separate reserved u16. No fixed-point conversion applies.
 
-Reserved fixed-position byte arrays, PUTMODEL's raw tail, and unknown bits in established numeric flag words remain editable and endian-portable under their documented physical rules. Recognized fixed-size payload alignment is checked and warned about, but not rejected because the inspected loaders do not enforce it.
+Unknown bits in established numeric flag words remain editable and retain their numeric field width. Unresolved byte arrays remain explicit preservation spans and constrain writing to their original native context. Recognized fixed-size payload alignment is checked and warned about, but not rejected because the inspected loaders do not enforce it.
 
 Names ending in `Raw` mark semantics that remain unresolved at the current evidence level. These fields retain their established numeric width, signedness, and byte-order behavior and are not opaque byte content. For example, `waitValueRaw` remains a signed endian-aware value without a speculative convenience interpretation.
 
 ## Opaque Preservation
 
-Genuinely unrecognized nonempty input may be imported as top-level opaque content only when byte order is caller-specified. Opaque content requires the matching import receipt and may only be emitted with the same byte order. Top-level opaque bytes must remain identical; recognized documents may edit receipt-backed bounded opaque payloads and fragments.
+Genuinely unrecognized nonempty input may be imported as top-level opaque content only when byte order is supplied explicitly, either directly or through a caller-specified release profile. Opaque content requires the matching import receipt, source byte order, and source profile context. Top-level opaque bytes must remain identical; recognized documents may edit receipt-backed bounded opaque payloads and fragments.
 
 File trailers are receipt-bound, byte-exact, and cannot be written across byte orders. Ordinary fixed reserved byte ranges and structurally known but semantically unresolved action-row fields are not treated as opaque content because their physical representation is established.
