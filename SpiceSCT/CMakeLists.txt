@@ -1,0 +1,32 @@
+spice_add_library(SCT
+    SctParser.cpp
+    SctBinaryExporter.cpp
+    SctIrBuilder.cpp
+    SctJsonExporter.cpp
+    SctSemanticComparer.cpp
+    SctParseProbe.cpp
+    SctOpcodeParameterFacts.cpp
+    SctScptDecodeHelpers.cpp
+    SctScptEncoding.cpp
+    SctTextBuilder.cpp
+    SctTextCodec.cpp
+    SctTextEvidence.cpp
+    SctDocumentImporter.cpp
+    SctDocumentBuilder.cpp
+    SctDocumentIndex.cpp
+    SctSourceMap.cpp
+    SctStringGroups.cpp
+    SctSha256.cpp
+    SctDocumentFingerprint.cpp
+    SctDocumentAnalysis.cpp
+    SctStructuredControlFlow.cpp
+    SctInstructionFactory.cpp
+    SctDocumentValidator.cpp
+    SctDocumentExporter.cpp
+    SctReferenceRepair.cpp
+    SctDocumentEntityFactory.cpp
+    SctDocumentWorkflow.cpp
+)
+target_link_libraries(SpiceSCT
+    PRIVATE SPICE::Compression SPICE::Root
+)

@@ -1,0 +1,89 @@
+add_executable(SpiceTests
+    ../third-party/googletest-1.17.0/googletest/src/gtest-all.cc
+    run_tests.cpp
+    test_aklz.cpp
+    test_bin_parser.cpp
+    test_content_graph.cpp
+    test_ect_parser.cpp
+    test_endian_migration.cpp
+    test_gvr_image_ir.cpp
+    test_mld_gvr_format_inventory.cpp
+    test_pvm.cpp
+    test_texture_transcoding.cpp
+    test_mld_deduplication.cpp
+    test_mld_contracts.cpp
+    test_mld_canonical.cpp
+    test_mld_endian.cpp
+    test_mld_patching.cpp
+    test_mlk_blender_ir_export.cpp
+    test_mlk_corpus_export.cpp
+    test_mlk_parser.cpp
+    test_mlk_scanner.cpp
+    test_mll_corpus_export.cpp
+    test_mll_parser.cpp
+    test_sct_ir.cpp
+    test_sct_document.cpp
+    test_sct_document_analysis.cpp
+    test_sct_structured_control_flow.cpp
+    test_sct_string_groups.cpp
+    test_sct_contract_hardening.cpp
+    test_sct_document_export.cpp
+    test_sct_editing_contract.cpp
+    test_sct_public_workflow.cpp
+    test_sct_document_header.cpp
+    test_sct_semantic_text.cpp
+    test_sct_text_evidence.cpp
+    test_sct_opcode_schema.cpp
+    test_sct_opcode_parameter_facts.cpp
+    test_sct_performance.cpp
+    test_sct_parser_diagnostics.cpp
+    test_sct_roundtrip.cpp
+    test_sct_scpt_v2.cpp
+    test_sst_sml_document.cpp
+    test_std_parser.cpp
+    test_std_complete.cpp
+    test_effect_model_projection.cpp
+    test_std_usage.cpp
+    test_wmap_area.cpp
+    test_spice_trade.cpp
+    test_spice_grinder_cli.cpp
+    test_spice_mix_documents.cpp
+    ../SpiceGrinder/Cli/CliParser.cpp
+    test_ninja_endian_converter.cpp
+    test_spice_modeling_stage1.cpp
+    test_spice_modeling_stage2.cpp
+    test_spice_modeling_stage3.cpp
+    test_spice_modeling_stage4.cpp
+    test_spice_modeling_stage5.cpp
+    test_spiceroot.cpp
+)
+spice_configure_target(SpiceTests)
+target_link_libraries(SpiceTests
+    PRIVATE
+        SPICE::Compression
+        SPICE::Root
+        SPICE::Mix
+        SPICE::Bin
+        SPICE::WMap
+        SPICE::Ect
+        SPICE::Modeling
+        SPICE::ContentGraph
+        SPICE::Gvm
+        SPICE::Pvm
+        SPICE::MLD
+        SPICE::Mlk
+        SPICE::Mll
+        SPICE::SCT
+        SPICE::SstSml
+        SPICE::Std
+        SPICE::Trade
+)
+target_include_directories(SpiceTests PRIVATE
+    "${PROJECT_SOURCE_DIR}/third-party/googletest-1.17.0/googletest"
+    "${PROJECT_SOURCE_DIR}/third-party/googletest-1.17.0/googletest/include"
+)
+if(MSVC)
+    target_compile_options(SpiceTests PRIVATE /bigobj /FS)
+endif()
+# The MLK annotation schema test reads a tracked path from the SPICE root.
+add_test(NAME SpiceTests COMMAND SpiceTests WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

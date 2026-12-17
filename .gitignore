@@ -1,4 +1,7 @@
 # Build outputs
+/out/
+/build/
+/CMakeUserPresets.json
 .vs/
 **/x64/
 **/Win32/

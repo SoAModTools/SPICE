@@ -12,12 +12,58 @@ SPICE is the Skies Package Interchange and Content Encoder, a Windows C++20 tool
 
 ## Building
 
-### Requirements
+SPICE uses CMake 3.26 or newer with Ninja, MSVC v145 and the Windows SDK on Windows x64. The full build includes SpiceRack, which uses Qt 6 Widgets (tested with Qt 6.10.3 for MSVC 2022 x64). CMake locates Qt directly. GoogleTest and LodePNG are included in the checkout.
 
-- Windows with the Windows SDK and MSVC v145 toolchain.
-- Qt 6.10.3 for MSVC 2022 x64, registered with Qt VS Tools as `6.10.3_msvc2022_64`.
+From the repository root in an elevated x64 Developer PowerShell, set `Qt6_ROOT` to your Qt kit directory if needed. Configure and build with the same preset name.
 
-From the repository root, initialize dependencies and run the solution build from an elevated Developer PowerShell:
+```powershell
+$env:Qt6_ROOT = 'C:\Qt\6.10.3\msvc2022_64'
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug
+
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
+```
+
+The presets write to `out/build/debug` and `out/build/release`. To build a single target after configuring, use a command such as `cmake --build --preset debug --target SpiceStd`. SpiceRack deploys its Qt runtime and plugins alongside the executable on Windows.
+
+### Optional targets
+
+All four options default to `ON` in a standalone checkout and `OFF` when embedded. For a standalone build without Qt, configure with `cmake --preset debug -DSPICE_BUILD_GUI=OFF`. CMake remembers the setting in that build directory until you change it.
+
+| Option | Targets |
+| --- | --- |
+| `SPICE_BUILD_CLI` | `SpiceGrinder` |
+| `SPICE_BUILD_GUI` | `SpiceRack` |
+| `SPICE_BUILD_SCANNERS` | `SpiceBinCorpusScan`, `SpiceMllCorpusScan`, `SpiceStdCorpusScan` |
+| `SPICE_BUILD_TESTS` | `SpiceTests` and its CTest entry |
+
+### Embedding SPICE
+
+Add the pinned checkout as a subdirectory and link the libraries whose APIs you use. The example builds STD, Root and Compression when you build `reader`.
+
+```cmake
+add_subdirectory(external/SPICE EXCLUDE_FROM_ALL)
+add_executable(reader main.cpp)
+target_link_libraries(reader PRIVATE SPICE::Std)
+```
+
+Use includes such as `#include <SpiceStd/StdDocumentImporter.h>`. Targets propagate include directories, a C++20 minimum and required static link dependencies. A C++23 consumer can keep its own standard and output directory. Libraries exposing SPICE headers to callers should link the corresponding targets with `PUBLIC`.
+
+| Library group | Public CMake targets |
+| --- | --- |
+| Battle resources | `SPICE::SCT`, `SPICE::Trade`, `SPICE::SstSml`, `SPICE::Std`, `SPICE::MLD` |
+| Binary, model and texture support | `SPICE::Compression`, `SPICE::Root`, `SPICE::Modeling`, `SPICE::Gvm`, `SPICE::Pvm` |
+| Other resource formats | `SPICE::Bin`, `SPICE::Ect`, `SPICE::Mlk`, `SPICE::Mll`, `SPICE::WMap` |
+| Shared application libraries | `SPICE::ContentGraph`, `SPICE::Mix` |
+
+Each alias maps to a static build target named `Spice` plus the suffix, including `SpiceCompression`. When multiple dependencies bring their own SPICE checkouts, give each `add_subdirectory` call a distinct binary directory. The first checkout supplies all targets. Later calls reuse them if all 17 aliases are visible and each target declares `SPICE_API_VERSION` equal to `1`. A missing target or incompatible version stops configuration. The version identifies the public API contract. Bump it when making incompatible changes and pin a single compatible provider for the build.
+
+### Visual Studio compatibility
+
+The existing `SPICE.sln` and project files remain available for downstream repositories using MSBuild. Keep source lists and dependencies in sync while both builds are supported. The legacy solution requires Qt VS Tools with the `6.10.3_msvc2022_64` kit registered.
 
 ```powershell
 & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\amd64\MSBuild.exe" SPICE.sln /p:Configuration=Debug /p:Platform=x64
@@ -28,7 +74,9 @@ From the repository root, initialize dependencies and run the solution build fro
 The public `SpiceTests` suite is self-contained: its inputs are constructed synthetically and it does not require game files, extracted assets, or environment-variable opt-ins.
 
 ```powershell
-.\x64\Debug\SpiceTests.exe
+ctest --preset debug
+# Run a filtered suite directly from the repository root
+.\out\build\debug\SpiceTests\SpiceTests.exe --gtest_filter=SpiceRootBinary.*
 ```
 
 Compatibility testing against real game material is maintained separately in a private test repository. Corpus files remain outside every Git working tree and are never required for the public build or test workflow.
@@ -38,19 +86,19 @@ Compatibility testing against real game material is maintained separately in a p
 Use the command-line help for the current command list and command-specific options:
 
 ```powershell
-.\bin\x64\Debug\SpiceGrinder.exe --help
+.\out\build\debug\SpiceGrinder\SpiceGrinder.exe --help
 ```
 
 The cross-platform research audit accepts explicit Dreamcast and GameCube corpus roots and writes only manifests and semantic comparison reports:
 
 ```powershell
-.\bin\x64\Debug\SpiceGrinder.exe audit-dreamcast-parity --dreamcast-us <dir> --gamecube-us <dir> --output <dir>
+.\out\build\debug\SpiceGrinder\SpiceGrinder.exe audit-dreamcast-parity --dreamcast-us <dir> --gamecube-us <dir> --output <dir>
 ```
 
 Launch the desktop application with:
 
 ```powershell
-.\bin\x64\Debug\SpiceRack.exe
+.\out\build\debug\SpiceRack\SpiceRack.exe
 ```
 
 SpiceRack currently opens MLD, paired SST/SML, GVR, and PVR documents and can create GVR or PVR textures from PNG images. Opening either member of an SST/SML pair requires its same-directory, same-stem companion and presents the pair as one read-only battle-stage document.

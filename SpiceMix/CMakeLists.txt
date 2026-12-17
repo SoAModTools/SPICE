@@ -1,0 +1,30 @@
+spice_add_library(Mix
+    AlxEnemyEventExport.cpp
+    Application/OperationPreflight.cpp
+    Application/OperationRunner.cpp
+    Documents/GvrDocumentSession.cpp
+    Documents/EctDocumentSession.cpp
+    Documents/MldInspectionSupport.cpp
+    Documents/MldDocumentSession.cpp
+    Documents/PvrDocumentSession.cpp
+    Documents/PvrDocumentSupport.cpp
+    Documents/SstSmlDocumentSession.cpp
+    Operations/OperationExecution.cpp
+    Operations/DreamcastParityAudit.cpp
+)
+target_link_libraries(SpiceMix
+    PUBLIC SPICE::Compression SPICE::Gvm SPICE::Pvm SPICE::MLD
+    PRIVATE
+        SPICE::Root
+        SPICE::Mlk
+        SPICE::Bin
+        SPICE::Mll
+        SPICE::Ect
+        SPICE::SstSml
+        SPICE::SCT
+        SPICE::Std
+        SPICE::ContentGraph
+        SPICE::Trade
+        SPICE::Modeling
+)
+target_compile_definitions(SpiceMix PRIVATE _CRT_SECURE_NO_WARNINGS)

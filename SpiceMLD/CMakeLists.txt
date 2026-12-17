@@ -1,0 +1,39 @@
+spice_add_library(MLD
+    MldContracts.cpp
+    MldBuiltinContracts.cpp
+    MldContractInspector.cpp
+    MldBlenderIrProjector.cpp
+    MldTextureResolver.cpp
+    MldDocument.cpp
+    MldDocumentImporter.cpp
+    MldMotionFrameProjector.cpp
+    MldMotionListProjection.cpp
+    MldDocumentValidator.cpp
+    MldDocumentWriter.cpp
+    MldTexturePreparation.cpp
+    MldContainerEditor.cpp
+    Internal/MldSha256.cpp
+    Internal/MldNativeAssetLayout.cpp
+    Analysis/MldGvrFormatInventory.cpp
+    Model/BlenderIrModel.cpp
+    Parsing/MldTextureArchiveParser.cpp
+    Parsing/BlenderIrDiagnostics.cpp
+    Parsing/GvrTextureDecoder.cpp
+    Parsing/GobjParser.cpp
+    Parsing/GrndParser.cpp
+    Parsing/MldParser.cpp
+    Parsing/Sa3dBlenderIrBuilder.cpp
+    Export/BlenderIrJsonExporter.cpp
+    Export/MldFileExporter.cpp
+    Export/MldFileWriter.cpp
+    Export/MldEntryListJsonExporter.cpp
+    Model/MldGroundEditing.cpp
+    Patching/EncounterPatcher.cpp
+    Patching/PatchInternals.cpp
+    Patching/DreamcastTrianglePatcher.cpp
+    SpiceMLD.cpp
+)
+target_link_libraries(SpiceMLD
+    PUBLIC SPICE::Root SPICE::Modeling SPICE::Gvm SPICE::Pvm
+    PRIVATE SPICE::Compression
+)
