@@ -548,13 +548,23 @@ inline constexpr std::array<SctOpcodeParamPattern, 266> kOpcodeParamPatternSeeds
             SctSemanticConfidence::Partial};
         meta.parameterRoles = {"scriptNameOffset"};
         break;
+    case 77:
+        meta.confidence = SctSemanticConfidence::Partial;
+        meta.notes = "GameCube US: stages a one-shot transform for the actor supplied later by the active controller. "
+            "Raw 0x7f7fffff leaves the selector unchanged. Otherwise operand 0 selects a registered TBLID key "
+            "using the low 16 bits of the evaluated value. The group is separate. The key alone does not identify "
+            "a unique physical EntryID, placement or active descriptor. Operands 1-3 are XYZ and 4 is authored Y rotation. "
+            "Dreamcast behavior is unqualified.";
+        break;
     case 114:
         meta.mnemonic = "ChangeGroundVariant";
         meta.confidence = SctSemanticConfidence::Partial;
         meta.effect = {SctOpcodeEffectKind::SelectGroundVariant, 0u, 1u,
             SctSemanticConfidence::Known};
-        meta.parameterRoles = { "tblId", "variant" };
-        meta.notes = "Finds a ground entry using tblId and sets the active ground from the ground address list. -1 disables the ground.";
+        meta.notes = "GameCube US and Dreamcast US: operand 0 supplies the low 16 bits of the event TBLID key. "
+            "Operand 1 is a signed 16-bit displacement. Any negative value disables the ground. "
+            "Add a nonnegative displacement to the event's original base in the file-wide sequence of distinct "
+            "ground headers in first-appearance order. An out-of-range selection preserves the previous state.";
         break;
     case 210:
         meta.mnemonic = "WarpCurrentAreaByString";

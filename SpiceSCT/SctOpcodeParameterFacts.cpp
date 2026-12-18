@@ -507,7 +507,7 @@ std::vector<SctOpcodeParameterFactRecord> makeParameterRecords() {
         SctRuntimeValueDispositionFact{SctRuntimeValueDispositionKind::UsedForLookup},
         SctRuntimeOutcomeFact{Outcome::LookupFailure}});
     records.push_back(parameterRecord("sct-param-v2:114:0", 114, 0, std::nullopt,
-        {std::move(op114p0)}, "The evaluated identifier is reduced to an unsigned 16-bit lane.",
+        {std::move(op114p0)}, "The low 16 bits select a registered event TBLID key.",
         "There is no numeric clamp; an unknown identifier can make lookup fail."));
     records.push_back(parameterRecord("sct-param-v2:114:1", 114, 1, std::nullopt,
         {sharedBehavior(Stage::Callee, {
@@ -517,7 +517,7 @@ std::vector<SctOpcodeParameterFactRecord> makeParameterRecords() {
                 SctSpecialEncodedValueKind::ReplacementRuntimeValue, SctRuntimeScalarValue{std::int64_t{-1}}}},
             highStructural, highStructural, "Handler and helper ABI review")},
         "The effective helper input is signed 16-bit on both platforms.",
-        "Negative values clear; nonnegative values are checked only after addition to the current index."));
+        "On GameCube US and Dreamcast US any negative value disables. Add other values to the original event base in first-appearance order of distinct file-wide ground headers. Out-of-range selections preserve the previous state."));
 
     records.push_back(parameterRecord("sct-param-v2:133:0", 133, 0, std::nullopt,
         {sharedBehavior(Stage::Handler, {

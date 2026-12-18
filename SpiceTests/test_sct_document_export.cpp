@@ -87,6 +87,48 @@ std::vector<std::uint8_t> makeExternalPrefixPayload(SctDocumentOutputByteOrder b
 
 } // namespace
 
+TEST(SctDocumentExporter, FieldSelectorsRetainExpressionSitesAndEncodings) {
+    const auto& pending = findSctOpcodeSchema(77)->semantic;
+    EXPECT_EQ(pending.parameterRoles[0], "eventTblIdKeyOrUnchangedExpr");
+    EXPECT_EQ(pending.parameterRoles[4], "rotationYExpr");
+    EXPECT_NE(pending.notes.find("0x7f7fffff"), std::string_view::npos);
+    const auto& ground = findSctOpcodeSchema(114)->semantic;
+    EXPECT_EQ(ground.parameterRoles[0], "eventTblIdKeyExpr");
+    EXPECT_EQ(ground.parameterRoles[1], "signedGroundDisplacementExpr");
+    EXPECT_NE(ground.notes.find("original base"), std::string_view::npos);
+
+    SctDocument doc;
+    const auto dynamic = SctExpressionFactory::integerVariable(8u);
+    ASSERT_TRUE(dynamic.expression);
+    const auto zero = SctExpressionFactory::floatLiteral(0);
+    SctDocumentInstruction transform{doc.allocateInstructionId(), 77u};
+    transform.fixedParameters = {{0, noLoop(0x7f7fffffu)}, {1, zero}, {2, zero}, {3, zero}, {4, zero}};
+    SctDocumentInstruction select{doc.allocateInstructionId(), 114u};
+    select.fixedParameters = {{0, *dynamic.expression}, {1, SctExpressionFactory::floatLiteral(-2)}};
+    SctDocumentInstruction end{doc.allocateInstructionId(), 12u};
+    doc.sections.push_back({doc.allocateSectionId(), "MAIN", SctScriptSectionContent{{transform, select, end}}});
+    for (auto platform : {SctPlatform::GameCube, SctPlatform::Dreamcast}) {
+        const auto options = rawOptions(platform == SctPlatform::GameCube
+            ? SctDocumentOutputByteOrder::BigEndian : SctDocumentOutputByteOrder::LittleEndian, platform);
+        const auto out = SctDocumentExporter::exportDocument(doc, options);
+        ASSERT_TRUE(out.success) << diagnosticMessages(out.diagnostics);
+        const auto imported = SctDocumentImporter::import(SctParser{}.parse(out.bytes, "field.sct"), {platform});
+        ASSERT_TRUE(imported.document) << diagnosticMessages(imported.diagnostics);
+        const auto& code = std::get<SctScriptSectionContent>(imported.document->sections.at(0).content).instructions;
+        ASSERT_EQ(code.size(), 3u);
+        const auto first = [](const SctDocumentInstruction& instruction, std::size_t i) {
+            const auto& expr = std::get<SctCanonicalExpression>(instruction.fixedParameters.at(i).value);
+            return std::get<SctScptValueOperation>(std::get<SctTypedScptProgram>(expr.body).operations.at(0));
+        };
+        EXPECT_EQ(first(code[0], 0), first(transform, 0));
+        EXPECT_EQ(first(code[1], 0), first(select, 0));
+        EXPECT_EQ(first(code[1], 1), first(select, 1));
+        const auto again = SctDocumentExporter::exportDocument(*imported.document, options);
+        ASSERT_TRUE(again.success);
+        EXPECT_EQ(again.bytes, out.bytes);
+    }
+}
+
 TEST(SctDocumentExporter, PreservesIndexedScriptStartBeyondExternalFixedPrefix) {
     for (const auto byteOrder : {SctDocumentOutputByteOrder::BigEndian, SctDocumentOutputByteOrder::LittleEndian}) {
         SCOPED_TRACE(testing::PrintToString(byteOrder));
