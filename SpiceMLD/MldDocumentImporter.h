@@ -54,6 +54,7 @@ private:
     friend class MldDocumentWriter;
     friend class MldDocumentValidator;
     friend class MldMotionListProjector;
+    friend class MldFieldEvidenceProjector;
 };
 
 struct MldDocumentImportResult {

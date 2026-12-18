@@ -1,3 +1,4 @@
+#include "GroundVertex.h"
 #include "GrndParser.h"
 
 #include "../../SpiceRoot/Binary/EndianReader.h"
@@ -11,7 +12,6 @@
 #include <span>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace spice::mld::parsing {
@@ -26,6 +26,11 @@ struct TriangleSet {
     std::size_t triangleStreamOffset = 0;
     std::size_t streamEntryCount = 0;
     std::uint32_t declaredTriangleCount = 0;
+    std::optional<GroundVertexLayout> layout{};
+    std::uint16_t vertexCount{};
+    enum class Word { Unknown, Header, Pair, Window };
+    std::vector<Word> words{};
+    model::GrndSetStatus status{ model::GrndSetStatus::Missing };
 };
 
 struct StreamEntry {
@@ -85,7 +90,7 @@ struct TriangleRefHash {
     std::span<const std::uint8_t> bytes,
     spice::root::Endian endian,
     const std::size_t setOffset,
-    const std::size_t nextSetOrBlockEnd,
+    std::size_t& remainingWords,
     std::vector<std::string>& diagnostics) {
     if (setOffset + 0x18U > bytes.size()) {
         diagnostics.push_back("GRND triangle set header out of bounds at " + hexOffset(setOffset) + ".");
@@ -119,12 +124,42 @@ struct TriangleRefHash {
     out.triangleStreamOffset = *triangleStreamOffset;
     out.declaredTriangleCount = *triangleCount;
 
-    if (out.vertexBlockOffset > out.triangleStreamOffset) {
-        out.streamEntryCount = (out.vertexBlockOffset - out.triangleStreamOffset) / 4U;
-    } else if (out.declaredTriangleCount == 0U && nextSetOrBlockEnd >= out.triangleStreamOffset) {
-        out.streamEntryCount = (nextSetOrBlockEnd - out.triangleStreamOffset) / 4U;
+    if (!*vertexRel && !*streamRel && !*triangleCount) {
+        out.status = model::GrndSetStatus::Null;
+        return out;
     }
+    if (!*vertexRel || !*streamRel || out.vertexBlockOffset <= out.triangleStreamOffset ||
+        out.vertexBlockOffset + 8U > bytes.size()) return std::nullopt;
 
+    const auto length = out.vertexBlockOffset - out.triangleStreamOffset;
+    out.streamEntryCount = length / 4U;
+    // Bound expansion of malicious overlapping set ranges.
+    if (length % 4U || out.streamEntryCount > remainingWords) return std::nullopt;
+    remainingWords -= out.streamEntryCount;
+    out.status = model::GrndSetStatus::Unsupported;
+    out.layout = getGroundVertexLayout(static_cast<std::uint8_t>(reader.read_u32(out.vertexBlockOffset)));
+    if (!out.layout) {
+        // Older SPICE exports used three pairs per triangle and a raw
+        // XYZ/normal pool. Never certify that fallback as native framing.
+        const bool legacy = out.streamEntryCount == 3ULL * *triangleCount ||
+            reader.read_u16(out.triangleStreamOffset) == 0U;
+        if (!legacy) out.streamEntryCount = 0;
+        return out;
+    }
+    out.vertexCount = static_cast<std::uint16_t>(reader.read_u32(out.vertexBlockOffset + 4U) >> 16U);
+    out.words.resize(out.streamEntryCount);
+    std::size_t cursor = 0;
+    for (std::uint32_t strip = 0; strip < *triangleCount; ++strip) {
+        if (cursor >= out.words.size()) return out;
+        const auto count = reader.read_u16(out.triangleStreamOffset + cursor * 4U);
+        out.words[cursor++] = TriangleSet::Word::Header;
+        if (count < 3U || count > out.words.size() - cursor) return out;
+        for (std::size_t j = 0; j < count; ++j)
+            out.words[cursor++] = j + 2U < count ? TriangleSet::Word::Window : TriangleSet::Word::Pair;
+    }
+    if (cursor == out.words.size() &&
+        out.vertexBlockOffset + 8U + out.vertexCount * out.layout->recordWords * 4U <= bytes.size())
+        out.status = model::GrndSetStatus::Populated;
     return out;
 }
 
@@ -154,6 +189,9 @@ struct TriangleRefHash {
     spice::root::Endian endian,
     const TriangleSet& set,
     const std::uint16_t floatIndex) {
+    if (set.layout) return readGroundStreamVertex(bytes, endian, set.vertexBlockOffset,
+        floatIndex, set.vertexCount, *set.layout);
+    if (floatIndex % 6U != 0U) return std::nullopt;
     const std::size_t offset = set.vertexBlockOffset + (static_cast<std::size_t>(floatIndex) * 4U);
     if (offset + 24U > bytes.size()) {
         return std::nullopt;
@@ -183,8 +221,7 @@ struct TriangleRefHash {
     const TriangleSet& set,
     const std::uint16_t floatIndex,
     std::unordered_map<std::uint64_t, std::uint32_t>& vertexIndexByKey,
-    model::MeshData& mesh,
-    std::size_t& skippedReferenceCount) {
+    model::MeshData& mesh) {
     const std::uint64_t key = (static_cast<std::uint64_t>(set.headerOffset) << 16U) ^ floatIndex;
     if (const auto found = vertexIndexByKey.find(key); found != vertexIndexByKey.end()) {
         return found->second;
@@ -192,7 +229,6 @@ struct TriangleRefHash {
 
     auto vertex = readVertexForFloatIndex(bytes, endian, set, floatIndex);
     if (!vertex.has_value()) {
-        ++skippedReferenceCount;
         return std::numeric_limits<std::uint32_t>::max();
     }
 
@@ -209,6 +245,7 @@ struct TriangleRefHash {
 
 GrndDecodeResult GrndParser::decode(std::span<const std::uint8_t> blockBytes, const std::uint32_t sourceOffset, const spice::root::Endian endian) const {
     GrndDecodeResult result{};
+    result.data.coverage = model::GroundCoverage::Unreadable;
     if (blockBytes.size() < 0x2CU) {
         result.diagnostics.push_back("GRND block at " + hexOffset(sourceOffset) + " is too small.");
         return result;
@@ -263,37 +300,45 @@ GrndDecodeResult GrndParser::decode(std::span<const std::uint8_t> blockBytes, co
     result.data.cellSizeX = *cellSizeX;
     result.data.cellSizeZ = *cellSizeZ;
 
-    const auto triangleSetsOffset = addRelativeOffset(innerHeader, *relTriangleSets, bytes.size());
-    const auto quadRegistryOffset = addRelativeOffset(innerHeader, *relQuadRegistry, bytes.size());
-    if (!triangleSetsOffset.has_value() || !quadRegistryOffset.has_value()) {
-        result.diagnostics.push_back("GRND block at " + hexOffset(sourceOffset) + " has out-of-bounds registry pointers.");
-        return result;
-    }
-
-    const std::size_t quadTableOffset = *quadRegistryOffset + 4U;
-    if (quadTableOffset + (static_cast<std::size_t>(*quadCellCount) * 8U) > bytes.size()) {
-        result.diagnostics.push_back("GRND block at " + hexOffset(sourceOffset) + " has an out-of-bounds quad table.");
-        return result;
-    }
-
-    std::vector<std::optional<TriangleSet>> triangleSets(static_cast<std::size_t>(*triangleSetCount));
-    result.data.triangleSets.resize(static_cast<std::size_t>(*triangleSetCount));
-    for (std::size_t setIndex = 0; setIndex < *triangleSetCount; ++setIndex) {
-        const std::size_t setOffset = *triangleSetsOffset + (setIndex * 0x18U);
-        const std::size_t nextSetOrBlockEnd = (setIndex + 1U < *triangleSetCount)
-            ? *triangleSetsOffset + ((setIndex + 1U) * 0x18U)
-            : bytes.size();
-        auto set = readTriangleSet(bytes, endian, setOffset, nextSetOrBlockEnd, result.diagnostics);
-        if (!set.has_value()) {
+    auto& grid = result.data.gridCoverage;
+    grid.declaredCells = *quadCellCount;
+    grid.declaredSets = *triangleSetCount;
+    grid.expectedCells = static_cast<std::uint32_t>(*gridX) * *gridZ;
+    grid.validDimensions = *gridX && *gridZ && *gridX <= 0x7fffU && *gridZ <= 0x7fffU &&
+        *cellSizeX && *cellSizeZ && *cellSizeX <= 0x7fffU && *cellSizeZ <= 0x7fffU;
+    const auto setsOffset = addRelativeOffset(innerHeader, *relTriangleSets, bytes.size());
+    const auto table = addRelativeOffset(innerHeader + 4U, *relQuadRegistry, bytes.size());
+    grid.tablePresent = *relQuadRegistry && table && *table >= 0x2cU && *table < bytes.size();
+    const auto cells = grid.tablePresent ? std::min<std::size_t>(*quadCellCount, (bytes.size() - *table) / 8U) : 0U;
+    grid.tableComplete = cells == *quadCellCount;
+    const auto sets = *relTriangleSets && setsOffset && *setsOffset >= 0x2cU
+        ? std::min<std::size_t>(*triangleSetCount, (bytes.size() - *setsOffset) / 24U) : 0U;
+    grid.setTableComplete = sets == *triangleSetCount;
+    bool complete = grid.validDimensions && grid.expectedCells == cells && grid.tableComplete && grid.setTableComplete;
+    std::vector<std::optional<TriangleSet>> triangleSets(sets);
+    result.data.triangleSets.resize(sets);
+    grid.sets.resize(sets);
+    std::size_t remainingWords = bytes.size() / 4U;
+    for (std::size_t setIndex = 0; setIndex < sets; ++setIndex) {
+        const auto setOffset = *setsOffset + setIndex * 24U;
+        auto& set = triangleSets[setIndex];
+        set = readTriangleSet(bytes, endian, setOffset, remainingWords, result.diagnostics);
+        if (!set) {
+            complete = false;
             continue;
         }
-        triangleSets[setIndex] = *set;
+        grid.sets[setIndex] = set->status;
+        if (set->status == model::GrndSetStatus::Unsupported) complete = false;
         auto& sourceSet = result.data.triangleSets[setIndex];
         sourceSet.sourceHeaderOffset = static_cast<std::uint32_t>(setOffset);
         sourceSet.headerPrefixBytes.assign(bytes.begin() + static_cast<std::ptrdiff_t>(setOffset),
             bytes.begin() + static_cast<std::ptrdiff_t>(setOffset + 0x0CU));
         sourceSet.localToResourceTranslation = set->localToResourceTranslation;
         sourceSet.declaredTriangleCount = set->declaredTriangleCount;
+        if (set->layout) {
+            sourceSet.chunkType = set->layout->chunkType;
+            sourceSet.recordWords = set->layout->recordWords;
+        }
         sourceSet.streamEntries.reserve(set->streamEntryCount);
         for (std::size_t streamIndex = 0; streamIndex < set->streamEntryCount; ++streamIndex) {
             const auto streamEntry = readStreamEntry(bytes, endian, *set, streamIndex);
@@ -304,130 +349,136 @@ GrndDecodeResult GrndParser::decode(std::span<const std::uint8_t> blockBytes, co
                 .floatIndex = streamEntry->floatIndex,
                 .flags = streamEntry->flags,
             });
+            if (set->layout && (set->words[streamIndex] == TriangleSet::Word::Header ||
+                set->words[streamIndex] == TriangleSet::Word::Unknown)) continue;
             if (!sourceSet.verticesByFloatIndex.contains(streamEntry->floatIndex)) {
                 if (const auto vertex = readVertexForFloatIndex(bytes, endian, *set, streamEntry->floatIndex)) {
                     sourceSet.verticesByFloatIndex.emplace(streamEntry->floatIndex, *vertex);
+                } else {
+                    grid.sets[setIndex] = model::GrndSetStatus::Unsupported;
+                    complete = false;
                 }
             }
         }
     }
 
-    std::unordered_set<TriangleRef, TriangleRefHash> uniqueReferences{};
-    std::unordered_map<TriangleRef, std::size_t, TriangleRefHash> meshTriangleByReference{};
+    using RefStatus = model::GrndReferenceStatus;
+    using CellStatus = model::GrndCellStatus;
+    std::unordered_map<TriangleRef, model::GrndTriangleReference, TriangleRefHash> resolved;
     std::unordered_map<std::uint64_t, std::uint32_t> vertexIndexByKey{};
-    result.data.cells.resize(static_cast<std::size_t>(*quadCellCount));
+    const auto resolve = [&](model::GrndTriangleReference& ref) -> RefStatus {
+        const auto setIndex = ref.triangleSet;
+        const auto streamIndex = ref.streamIndex;
+        if (setIndex > 0x7fffU || streamIndex > 0x7fffU) return RefStatus::SignedDomain;
+        if (setIndex >= triangleSets.size() || !triangleSets[setIndex] ||
+            grid.sets[setIndex] == model::GrndSetStatus::Null) return RefStatus::MissingSet;
+        const auto& set = *triangleSets[setIndex];
+        if (streamIndex + 3U > set.streamEntryCount) return RefStatus::MissingStream;
+        if (set.layout && set.words[streamIndex] != TriangleSet::Word::Window) return RefStatus::OutsideStrip;
+        const auto e0 = readStreamEntry(bytes, endian, set, streamIndex);
+        const auto e1 = readStreamEntry(bytes, endian, set, streamIndex + 1U);
+        const auto e2 = readStreamEntry(bytes, endian, set, streamIndex + 2U);
+        if (!e0.has_value() || !e1.has_value() || !e2.has_value()) {
+            return RefStatus::MissingStream;
+        }
 
-    for (std::size_t quadIndex = 0; quadIndex < *quadCellCount; ++quadIndex) {
-        const std::size_t quadOffset = quadTableOffset + (quadIndex * 8U);
-        auto& sourceCell = result.data.cells[quadIndex];
-        sourceCell.sourceOffset = static_cast<std::uint32_t>(quadOffset);
-        const auto refCount = reader.try_read_u32(quadOffset);
-        const auto relRefList = reader.try_read_i32(quadOffset + 4U);
-        if (!refCount.has_value() || !relRefList.has_value()) {
-            ++result.skippedReferenceCount;
+        const auto i0 = getOrCreateVertex(bytes, endian, set, e0->floatIndex, vertexIndexByKey, result.mesh);
+        const auto i1 = getOrCreateVertex(bytes, endian, set, e1->floatIndex, vertexIndexByKey, result.mesh);
+        const auto i2 = getOrCreateVertex(bytes, endian, set, e2->floatIndex, vertexIndexByKey, result.mesh);
+        if (i0 == std::numeric_limits<std::uint32_t>::max() ||
+            i1 == std::numeric_limits<std::uint32_t>::max() ||
+            i2 == std::numeric_limits<std::uint32_t>::max()) {
+            return RefStatus::InvalidVertex;
+        }
+
+        if ((e2->flags & 0x8000U) != 0U) {
+            result.mesh.indices.push_back(i2);
+            result.mesh.indices.push_back(i1);
+            result.mesh.indices.push_back(i0);
+        } else {
+            result.mesh.indices.push_back(i0);
+            result.mesh.indices.push_back(i1);
+            result.mesh.indices.push_back(i2);
+        }
+        result.mesh.triangleMetadata.push_back(model::TriangleMetadata{
+            .rawU16 = { e0->flags, e1->flags, e2->flags },
+        });
+        model::GrndTriangleSource triangleSource{
+            .triangleSet = setIndex,
+            .streamIndex = streamIndex,
+        };
+        bool hasSourceOffsets = true;
+        for (std::size_t corner = 0; corner < triangleSource.flagSourceOffsets.size(); ++corner) {
+            const auto flagOffset = absoluteSourceOffset(
+                sourceOffset,
+                set.triangleStreamOffset + ((streamIndex + corner) * 4U) + 2U);
+            if (!flagOffset.has_value()) {
+                hasSourceOffsets = false;
+                break;
+            }
+            triangleSource.flagSourceOffsets[corner] = *flagOffset;
+        }
+        if (hasSourceOffsets) {
+            result.data.triangleSources.push_back(triangleSource);
+        } else {
+            result.diagnostics.push_back("GRND triangle metadata source offset overflowed at " +
+                hexOffset(sourceOffset) + ".");
+        }
+        ref.meshTriangleIndex = result.mesh.indices.size() / 3U - 1U;
+        ++result.referencedTriangleCount;
+        return RefStatus::Resolved;
+    };
+
+    result.data.cells.resize(cells);
+    std::size_t remainingRefs = bytes.size() / 4U;
+    for (std::size_t i = 0; i < cells; ++i) {
+        const auto offset = *table + i * 8U;
+        auto& cell = result.data.cells[i];
+        cell.sourceOffset = static_cast<std::uint32_t>(offset);
+        const auto count = reader.read_u32(offset);
+        cell.declaredReferences = count;
+        if (!count) {
+            cell.status = CellStatus::Empty;
             continue;
         }
-        if (*refCount == 0U) {
+        const auto relative = reader.read_i32(offset + 4U);
+        const auto start = addRelativeOffset(offset + 4U, relative, bytes.size());
+        if (!relative || !start || *start < 0x2cU || *start >= bytes.size()) {
+            cell.status = CellStatus::InvalidPointer;
+            complete = false;
+            result.skippedReferenceCount += count;
             continue;
         }
-
-        const auto refListOffset = addRelativeOffset(quadOffset + 4U, *relRefList, bytes.size());
-        if (!refListOffset.has_value() ||
-            *refListOffset + (static_cast<std::size_t>(*refCount) * 4U) > bytes.size()) {
-            result.skippedReferenceCount += *refCount;
+        const auto readable = std::min<std::size_t>(count, (bytes.size() - *start) / 4U);
+        if (count > 0x7fffffffU || readable > remainingRefs) {
+            cell.status = CellStatus::UnsupportedCount;
+            complete = false;
+            result.skippedReferenceCount += count;
             continue;
         }
-
-        for (std::size_t refIndex = 0; refIndex < *refCount; ++refIndex) {
-            const std::size_t refOffset = *refListOffset + (refIndex * 4U);
-            const auto setIndex = reader.try_read_u16(refOffset);
-            const auto triangleIndex = reader.try_read_u16(refOffset + 2U);
-            if (!setIndex.has_value() || !triangleIndex.has_value()) {
+        remainingRefs -= readable;
+        cell.status = readable == count ? CellStatus::Complete : CellStatus::Truncated;
+        result.skippedReferenceCount += count - readable;
+        for (std::size_t j = 0; j < readable; ++j) {
+            const auto word = *start + 4U * j;
+            const TriangleRef key{ reader.read_u16(word), reader.read_u16(word + 2U) };
+            auto [it, inserted] = resolved.try_emplace(key, model::GrndTriangleReference{key.triangleSet, key.triangleIndex});
+            auto& ref = it->second;
+            if (inserted) ref.resolution = resolve(ref);
+            else ++result.duplicateReferenceCount;
+            cell.references.push_back(ref);
+            if (!ref.meshTriangleIndex) {
+                if (cell.status == CellStatus::Complete) cell.status = CellStatus::Partial;
                 ++result.skippedReferenceCount;
-                continue;
             }
-
-            const TriangleRef ref{
-                .triangleSet = *setIndex,
-                .triangleIndex = *triangleIndex,
-            };
-            sourceCell.references.push_back(model::GrndTriangleReference{
-                .triangleSet = *setIndex,
-                .streamIndex = *triangleIndex,
-            });
-            if (!uniqueReferences.insert(ref).second) {
-                if (const auto found = meshTriangleByReference.find(ref); found != meshTriangleByReference.end()) {
-                    sourceCell.references.back().meshTriangleIndex = found->second;
-                }
-                ++result.duplicateReferenceCount;
-                continue;
-            }
-            if (*setIndex >= triangleSets.size() || !triangleSets[*setIndex].has_value()) {
-                ++result.skippedReferenceCount;
-                continue;
-            }
-
-            const auto& set = *triangleSets[*setIndex];
-            const std::size_t streamIndex = *triangleIndex;
-            const auto e0 = readStreamEntry(bytes, endian, set, streamIndex);
-            const auto e1 = readStreamEntry(bytes, endian, set, streamIndex + 1U);
-            const auto e2 = readStreamEntry(bytes, endian, set, streamIndex + 2U);
-            if (!e0.has_value() || !e1.has_value() || !e2.has_value()) {
-                ++result.skippedReferenceCount;
-                continue;
-            }
-
-            const auto i0 = getOrCreateVertex(bytes, endian, set, e0->floatIndex, vertexIndexByKey, result.mesh, result.skippedReferenceCount);
-            const auto i1 = getOrCreateVertex(bytes, endian, set, e1->floatIndex, vertexIndexByKey, result.mesh, result.skippedReferenceCount);
-            const auto i2 = getOrCreateVertex(bytes, endian, set, e2->floatIndex, vertexIndexByKey, result.mesh, result.skippedReferenceCount);
-            if (i0 == std::numeric_limits<std::uint32_t>::max() ||
-                i1 == std::numeric_limits<std::uint32_t>::max() ||
-                i2 == std::numeric_limits<std::uint32_t>::max()) {
-                continue;
-            }
-
-            if ((e2->flags & 0x8000U) != 0U) {
-                result.mesh.indices.push_back(i2);
-                result.mesh.indices.push_back(i1);
-                result.mesh.indices.push_back(i0);
-            } else {
-                result.mesh.indices.push_back(i0);
-                result.mesh.indices.push_back(i1);
-                result.mesh.indices.push_back(i2);
-            }
-            result.mesh.triangleMetadata.push_back(model::TriangleMetadata{
-                .rawU16 = { e0->flags, e1->flags, e2->flags },
-            });
-            model::GrndTriangleSource triangleSource{
-                .triangleSet = *setIndex,
-                .streamIndex = *triangleIndex,
-            };
-            bool hasSourceOffsets = true;
-            for (std::size_t corner = 0; corner < triangleSource.flagSourceOffsets.size(); ++corner) {
-                const auto flagOffset = absoluteSourceOffset(
-                    sourceOffset,
-                    set.triangleStreamOffset + ((streamIndex + corner) * 4U) + 2U);
-                if (!flagOffset.has_value()) {
-                    hasSourceOffsets = false;
-                    break;
-                }
-                triangleSource.flagSourceOffsets[corner] = *flagOffset;
-            }
-            if (hasSourceOffsets) {
-                result.data.triangleSources.push_back(triangleSource);
-            } else {
-                result.diagnostics.push_back("GRND triangle metadata source offset overflowed at " +
-                    hexOffset(sourceOffset) + ".");
-            }
-            const auto meshTriangleIndex = result.mesh.indices.size() / 3U - 1U;
-            sourceCell.references.back().meshTriangleIndex = meshTriangleIndex;
-            meshTriangleByReference.emplace(ref, meshTriangleIndex);
-            ++result.referencedTriangleCount;
         }
+        if (cell.status != CellStatus::Complete) complete = false;
     }
 
+    result.data.coverage = !complete ? model::GroundCoverage::Partial :
+        result.referencedTriangleCount ? model::GroundCoverage::Complete : model::GroundCoverage::Empty;
     result.data.mesh = result.mesh;
-    result.decoded = !result.mesh.vertices.empty() && !result.mesh.indices.empty();
+    result.decoded = complete || result.referencedTriangleCount != 0;
     result.diagnostics.push_back("GRND decoded at " + hexOffset(sourceOffset) +
         ": vertices=" + std::to_string(result.mesh.vertices.size()) +
         ", triangles=" + std::to_string(result.mesh.indices.size() / 3U) +

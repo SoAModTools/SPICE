@@ -198,6 +198,28 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
     return mesh.triangleMetadata.empty() ? model::TriangleMetadata{} : mesh.triangleMetadata[triangle];
 }
 
+// Layout consistency and representable indices are checked during synchronization.
+void writeGroundVertex(std::vector<std::uint8_t>& out, std::size_t offset,
+    const model::MeshVertex& vertex, std::uint8_t recordWords, Endian endian) {
+    writeF32(out, offset, vertex.position.x, endian);
+    writeF32(out, offset + 4U, vertex.position.y, endian);
+    writeF32(out, offset + 8U, vertex.position.z, endian);
+    if (recordWords >= 6U) {
+        writeF32(out, offset + 12U, vertex.normal.x, endian);
+        writeF32(out, offset + 16U, vertex.normal.y, endian);
+        writeF32(out, offset + 20U, vertex.normal.z, endian);
+    }
+    if (vertex.diffuseColor) {
+        const auto& color = *vertex.diffuseColor;
+        const auto argb = (static_cast<std::uint32_t>(color.a) << 24U) |
+            (static_cast<std::uint32_t>(color.r) << 16U) |
+            (static_cast<std::uint32_t>(color.g) << 8U) | color.b;
+        writeU32(out, offset + 24U, argb, endian);
+    } else if (vertex.rawUserAttributesU32) {
+        writeU32(out, offset + 24U, *vertex.rawUserAttributesU32, endian);
+    }
+}
+
 [[nodiscard]] std::optional<std::vector<std::uint8_t>> buildGrnd(
     const model::GrndData& source, const Endian endian, std::string& reason) {
     auto data = source;
@@ -206,19 +228,12 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
         reason = diagnostics.empty() ? "failed to synchronize GRND source view" : diagnostics.front();
         return std::nullopt;
     }
-    if (data.mesh.vertices.size() > (std::numeric_limits<std::uint16_t>::max() / 6U) + 1U ||
-        data.mesh.indices.size() / 3U > std::numeric_limits<std::uint32_t>::max()) {
-        reason = "GRND topology exceeds source index limits";
-        return std::nullopt;
-    }
-
     constexpr std::size_t inner = 0x10U;
     constexpr std::size_t setsOffset = 0x30U;
     constexpr std::size_t setSize = 0x18U;
-    const auto triangleCount = data.mesh.indices.size() / 3U;
-    const auto streamOffset = setsOffset + setSize;
-    const auto vertexOffset = (streamOffset + triangleCount * 12U + 3U) & ~3U;
-    const auto registryOffset = (vertexOffset + data.mesh.vertices.size() * 24U + 3U) & ~3U;
+    auto registryOffset = setsOffset + setSize * data.triangleSets.size();
+    for (const auto& set : data.triangleSets)
+        registryOffset += set.streamEntries.size() * 4U + 8U + set.verticesByFloatIndex.size() * set.recordWords * 4U;
     const auto tableOffset = registryOffset + 4U;
     const auto refsOffset = tableOffset + data.cells.size() * 8U;
     std::size_t refCount = 0U;
@@ -226,7 +241,7 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
         refCount += cell.references.size();
     }
     const auto totalSize = refsOffset + refCount * 4U;
-    if (totalSize > std::numeric_limits<std::uint32_t>::max()) {
+    if (totalSize > std::numeric_limits<std::int32_t>::max()) {
         reason = "GRND resource exceeds 32-bit size";
         return std::nullopt;
     }
@@ -244,35 +259,28 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
     writeU16(out, inner + 0x12U, data.gridZ, endian);
     writeU16(out, inner + 0x14U, data.cellSizeX, endian);
     writeU16(out, inner + 0x16U, data.cellSizeZ, endian);
-    writeU16(out, inner + 0x18U, 1U, endian);
+    writeU16(out, inner + 0x18U, static_cast<std::uint16_t>(data.triangleSets.size()), endian);
     writeU16(out, inner + 0x1AU, static_cast<std::uint16_t>(data.cells.size()), endian);
 
-    writeU32(out, setsOffset + 0x0CU, static_cast<std::uint32_t>(vertexOffset - (setsOffset + 0x0CU)), endian);
-    writeU32(out, setsOffset + 0x10U, static_cast<std::uint32_t>(streamOffset - (setsOffset + 0x10U)), endian);
-    writeU32(out, setsOffset + 0x14U, static_cast<std::uint32_t>(triangleCount), endian);
-    for (std::size_t triangle = 0; triangle < triangleCount; ++triangle) {
-        const auto metadata = metadataAt(data.mesh, triangle);
-        std::array<std::uint32_t, 3> indices{
-            data.mesh.indices[triangle * 3U], data.mesh.indices[triangle * 3U + 1U], data.mesh.indices[triangle * 3U + 2U],
-        };
-        if ((metadata.rawU16[2] & 0x8000U) != 0U) {
-            std::swap(indices[0], indices[2]);
+    auto cursor = setsOffset + setSize * data.triangleSets.size();
+    for (std::size_t i = 0; i < data.triangleSets.size(); ++i) {
+        const auto& set = data.triangleSets[i];
+        const auto header = setsOffset + i * setSize;
+        const auto pool = cursor + set.streamEntries.size() * 4U;
+        writeU32(out, header + 12U, static_cast<std::uint32_t>(pool - (header + 12U)), endian);
+        writeU32(out, header + 16U, static_cast<std::uint32_t>(cursor - (header + 16U)), endian);
+        writeU32(out, header + 20U, set.declaredTriangleCount, endian);
+        for (const auto& pair : set.streamEntries) {
+            writeU16(out, cursor, pair.floatIndex, endian);
+            writeU16(out, cursor + 2U, pair.flags, endian);
+            cursor += 4U;
         }
-        for (std::size_t corner = 0; corner < 3U; ++corner) {
-            const auto offset = streamOffset + (triangle * 3U + corner) * 4U;
-            writeU16(out, offset, static_cast<std::uint16_t>(indices[corner] * 6U), endian);
-            writeU16(out, offset + 2U, metadata.rawU16[corner], endian);
-        }
-    }
-    for (std::size_t i = 0; i < data.mesh.vertices.size(); ++i) {
-        const auto offset = vertexOffset + i * 24U;
-        const auto& vertex = data.mesh.vertices[i];
-        writeF32(out, offset, vertex.position.x, endian);
-        writeF32(out, offset + 4U, vertex.position.y, endian);
-        writeF32(out, offset + 8U, vertex.position.z, endian);
-        writeF32(out, offset + 12U, vertex.normal.x, endian);
-        writeF32(out, offset + 16U, vertex.normal.y, endian);
-        writeF32(out, offset + 20U, vertex.normal.z, endian);
+        const auto count = static_cast<std::uint32_t>(set.verticesByFloatIndex.size());
+        writeU32(out, pool, ((1U + count * set.recordWords) << 16U) | set.chunkType, endian);
+        writeU32(out, pool + 4U, count << 16U, endian);
+        for (const auto& [index, vertex] : set.verticesByFloatIndex)
+            writeGroundVertex(out, pool + index * 4U, vertex, set.recordWords, endian);
+        cursor += 8U + count * set.recordWords * 4U;
     }
     writeU32(out, registryOffset, 0U, endian);
     auto refCursor = refsOffset;
@@ -281,8 +289,8 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
         writeU32(out, table, static_cast<std::uint32_t>(data.cells[cell].references.size()), endian);
         writeU32(out, table + 4U, static_cast<std::uint32_t>(refCursor - (table + 4U)), endian);
         for (const auto& reference : data.cells[cell].references) {
-            writeU16(out, refCursor, 0U, endian);
-            writeU16(out, refCursor + 2U, static_cast<std::uint16_t>(*reference.meshTriangleIndex * 3U), endian);
+            writeU16(out, refCursor, reference.triangleSet, endian);
+            writeU16(out, refCursor + 2U, reference.streamIndex, endian);
             refCursor += 4U;
         }
     }
@@ -307,7 +315,7 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
     }
 
     constexpr std::size_t nodeSize = 0x34U;
-    constexpr std::size_t attachPrefixSize = 0x5CU;
+    constexpr std::size_t attachPrefixSize = 0x58U;
     std::vector<std::uint8_t> out(0x10U + data.nodes.size() * nodeSize, 0U);
     if (data.outerHeaderBytes.size() >= 0x10U) {
         std::copy_n(data.outerHeaderBytes.begin(), 0x10U, out.begin());
@@ -334,6 +342,7 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
             std::copy_n(attach.prefixBytes.begin(), attachPrefixSize,
                 out.begin() + static_cast<std::ptrdiff_t>(attachOffset));
         }
+        writeU32(out, attachOffset + 0x14U, static_cast<std::uint32_t>(triangleCount), endian);
         const auto streamOffset = attachOffset + attachPrefixSize;
         out.resize(streamOffset + triangleCount * 16U, 0U);
         const auto vertexOffset = (out.size() + 3U) & ~3U;
@@ -351,16 +360,17 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
             if ((metadata.rawU16[2] & 0x8000U) != 0U) {
                 std::swap(indices[0], indices[2]);
             }
-            const auto runOffset = streamOffset + triangle * 16U;
+            const auto runOffset = streamOffset + triangle * 16U + 4U;
+            writeU16(out, runOffset - 4U, 3U, endian);
+            writeU16(out, runOffset - 2U, (metadata.rawU16[2] & 0x8000U) ? 0xffffU : 0U, endian);
             for (std::size_t corner = 0; corner < 3U; ++corner) {
                 writeU16(out, runOffset + corner * 4U,
                     static_cast<std::uint16_t>(2U + indices[corner] * recordWords), endian);
                 writeU16(out, runOffset + corner * 4U + 2U, metadata.rawU16[corner], endian);
             }
-            writeU16(out, runOffset + 12U, 0xFFFFU, endian);
-            writeU16(out, runOffset + 14U, 0xFFFFU, endian);
         }
-        const auto header0 = (attach.vertexChunk.headerWord0 & 0xFFFFFF00U) | attach.vertexChunk.chunkType;
+        const auto length = 1U + static_cast<std::uint32_t>(node.streamMesh.vertices.size()) * recordWords;
+        const auto header0 = (length << 16U) | (attach.vertexChunk.headerWord0 & 0xFF00U) | attach.vertexChunk.chunkType;
         const auto header1 = (static_cast<std::uint32_t>(node.streamMesh.vertices.size()) << 16U)
             | (attach.vertexChunk.headerWord1 & 0xFFFFU);
         writeU32(out, vertexOffset, header0, endian);
@@ -368,37 +378,7 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
         for (std::size_t vertexIndex = 0; vertexIndex < node.streamMesh.vertices.size(); ++vertexIndex) {
             const auto& vertex = node.streamMesh.vertices[vertexIndex];
             const auto offset = vertexOffset + 8U + vertexIndex * recordWords * 4U;
-            writeF32(out, offset, vertex.position.x, endian);
-            writeF32(out, offset + 4U, vertex.position.y, endian);
-            writeF32(out, offset + 8U, vertex.position.z, endian);
-            if (recordWords >= 6U) {
-                writeF32(out, offset + 12U, vertex.normal.x, endian);
-                writeF32(out, offset + 16U, vertex.normal.y, endian);
-                writeF32(out, offset + 20U, vertex.normal.z, endian);
-            }
-            if (recordWords == 7U) {
-                if (attach.vertexChunk.chunkType == 0x2AU) {
-                    if (!vertex.diffuseColor.has_value()) {
-                        reason = "GOBJ NormalDiffuse vertex is missing its diffuse color";
-                        return std::nullopt;
-                    }
-                    const auto& color = *vertex.diffuseColor;
-                    const auto argb = (static_cast<std::uint32_t>(color.a) << 24U) |
-                        (static_cast<std::uint32_t>(color.r) << 16U) |
-                        (static_cast<std::uint32_t>(color.g) << 8U) |
-                        static_cast<std::uint32_t>(color.b);
-                    writeU32(out, offset + 24U, argb, endian);
-                } else if (attach.vertexChunk.chunkType == 0x2BU) {
-                    if (!vertex.rawUserAttributesU32.has_value()) {
-                        reason = "GOBJ NormalUserAttributes vertex is missing its raw attribute word";
-                        return std::nullopt;
-                    }
-                    writeU32(out, offset + 24U, *vertex.rawUserAttributesU32, endian);
-                } else {
-                    reason = "GOBJ seven-word vertex layout has an unsupported chunk type";
-                    return std::nullopt;
-                }
-            }
+            writeGroundVertex(out, offset, vertex, recordWords, endian);
         }
     }
 
@@ -425,6 +405,7 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
         }
         writeU32(out, offset, attachOffsets[nodeIndex].has_value()
             ? static_cast<std::uint32_t>(*attachOffsets[nodeIndex] - offset) : 0U, endian);
+        if (node.lookupTag) writeU16(out, offset + 6U, *node.lookupTag, endian);
         writeF32(out, offset + 8U, node.transform.position.x, endian);
         writeF32(out, offset + 0x0CU, node.transform.position.y, endian);
         writeF32(out, offset + 0x10U, node.transform.position.z, endian);
@@ -438,7 +419,7 @@ void releaseKnownRange(std::vector<FreeRange>& ranges, const std::size_t offset,
         writeU32(out, offset + 0x2CU, child.has_value()
             ? static_cast<std::uint32_t>((0x10U + *child * nodeSize) - (offset + 0x2CU)) : 0U, endian);
         writeU32(out, offset + 0x30U, nextSibling[nodeIndex].has_value()
-            ? static_cast<std::uint32_t>((0x10U + *nextSibling[nodeIndex] * nodeSize) - (offset + 0x2CU)) : 0U, endian);
+            ? static_cast<std::uint32_t>((0x10U + *nextSibling[nodeIndex] * nodeSize) - (offset + 0x30U)) : 0U, endian);
     }
     writeU32(out, 4U, static_cast<std::uint32_t>(out.size()), endian);
     return out;

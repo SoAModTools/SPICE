@@ -8,6 +8,7 @@ spice_add_library(MLD
     MldDocumentImporter.cpp
     MldMotionFrameProjector.cpp
     MldMotionListProjection.cpp
+    MldFieldEvidenceProjection.cpp
     MldDocumentValidator.cpp
     MldDocumentWriter.cpp
     MldTexturePreparation.cpp

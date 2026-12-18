@@ -57,6 +57,7 @@ namespace spice::mld::detail {
     for (const auto& node : source.nodes) {
         MldGobjNode output{};
         output.nodeOpaque = node.sourceBytes;
+        output.lookupTag = node.lookupTag;
         output.transform = node.transform;
         output.parentNode = node.parentNodeIndex;
         output.childNodes = node.childNodeIndices;
@@ -79,6 +80,7 @@ namespace spice::mld::detail {
     for (const auto& node : source.nodes) {
         model::GobjNode output{};
         output.sourceBytes = node.nodeOpaque;
+        output.lookupTag = node.lookupTag;
         output.transform = node.transform;
         output.parentNodeIndex = node.parentNode;
         output.childNodeIndices = node.childNodes;

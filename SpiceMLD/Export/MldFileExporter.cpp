@@ -1,4 +1,5 @@
 #include "MldFileExporter.h"
+#include "../Parsing/GroundVertex.h"
 #include "MldFileWriter.h"
 
 #include "../../Compression/Aklz.h"
@@ -124,11 +125,22 @@ void writeList(std::vector<std::uint8_t>& out, const model::U32List& list, const
 }
 
 [[nodiscard]] std::optional<std::size_t> addRelative(const std::size_t base, const std::int32_t rel, const std::size_t size) {
+    if (rel == 0) return std::nullopt;
     const auto target = static_cast<std::int64_t>(base) + static_cast<std::int64_t>(rel);
     if (target < 0 || static_cast<std::uint64_t>(target) > static_cast<std::uint64_t>(size)) {
         return std::nullopt;
     }
     return static_cast<std::size_t>(target);
+}
+
+// Stop at the end of this pool. A later node, stream or reference list
+// can contain pairs of halfwords which cannot be swapped as whole words.
+std::size_t vertexPoolEnd(const EndianReader& reader, std::size_t pool, std::size_t limit) {
+    if (pool + 8U > limit) return pool;
+    const auto layout = parsing::getGroundVertexLayout(static_cast<std::uint8_t>(reader.read_u32(pool)));
+    if (!layout) return limit; // Legacy unframed XYZ/normal pool.
+    const auto count = reader.read_u32(pool + 4U) >> 16U;
+    return std::min(limit, pool + 8U + count * layout->recordWords * 4U);
 }
 
 void convertGrndBlock(std::vector<std::uint8_t>& out, const model::MldRawDataBlock& block, const Endian sourceEndian, const Endian targetEndian) {
@@ -170,7 +182,7 @@ void convertGrndBlock(std::vector<std::uint8_t>& out, const model::MldRawDataBlo
     const auto triangleSetCount = source.try_read_u16(innerHeader + 0x18U).value_or(0U);
     const auto quadCellCount = source.try_read_u16(innerHeader + 0x1AU).value_or(0U);
     const auto triangleSetsOffset = triangleSetsRel ? addRelative(innerHeader, *triangleSetsRel, size) : std::nullopt;
-    const auto quadRegistryOffset = quadRegistryRel ? addRelative(innerHeader, *quadRegistryRel, size) : std::nullopt;
+    const auto table = quadRegistryRel ? addRelative(innerHeader + 4U, *quadRegistryRel, size) : std::nullopt;
 
     if (triangleSetsOffset.has_value()) {
         for (std::uint16_t i = 0; i < triangleSetCount; ++i) {
@@ -194,16 +206,16 @@ void convertGrndBlock(std::vector<std::uint8_t>& out, const model::MldRawDataBlo
                     copyU16(rel);
                     copyU16(rel + 2U);
                 }
-                for (auto rel = *vertexOffset; rel + 4U <= size; rel += 4U) {
+                const auto end = vertexPoolEnd(source, *vertexOffset, size);
+                for (auto rel = *vertexOffset; rel + 4U <= end; rel += 4U) {
                     copyU32(rel);
                 }
             }
         }
     }
 
-    if (quadRegistryOffset.has_value() && *quadRegistryOffset + 4U <= size) {
-        copyU32(*quadRegistryOffset);
-        const auto tableOffset = *quadRegistryOffset + 4U;
+    if (table.has_value()) {
+        const auto tableOffset = *table;
         for (std::uint16_t i = 0; i < quadCellCount; ++i) {
             const auto quadOffset = tableOffset + (static_cast<std::size_t>(i) * 8U);
             if (quadOffset + 8U > size) {
@@ -258,6 +270,7 @@ void convertGobjBlock(std::vector<std::uint8_t>& out, const model::MldRawDataBlo
             continue;
         }
         copyU32(node);
+        copyU16(node + 6U);
         for (std::size_t rel = node + 8U; rel < node + 0x2CU; rel += 4U) {
             copyU32(rel);
         }
@@ -270,14 +283,16 @@ void convertGobjBlock(std::vector<std::uint8_t>& out, const model::MldRawDataBlo
                 const auto payload = *attach + 0x10U;
                 if (payload + 4U <= size) {
                     copyU32(payload);
+                    copyU32(payload + 4U);
                     const auto vertexRel = source.try_read_i32(payload);
                     if (vertexRel.has_value()) {
                         if (const auto vertex = addRelative(payload, *vertexRel, size)) {
-                            for (auto rel = payload + 76U; rel + 4U <= *vertex; rel += 4U) {
+                            for (auto rel = payload + 72U; rel + 4U <= *vertex; rel += 4U) {
                                 copyU16(rel);
                                 copyU16(rel + 2U);
                             }
-                            for (auto rel = *vertex; rel + 4U <= size; rel += 4U) {
+                            const auto end = vertexPoolEnd(source, *vertex, size);
+                            for (auto rel = *vertex; rel + 4U <= end; rel += 4U) {
                                 copyU32(rel);
                             }
                         }
@@ -294,7 +309,7 @@ void convertGobjBlock(std::vector<std::uint8_t>& out, const model::MldRawDataBlo
         }
         const auto siblingRel = source.try_read_i32(node + 0x30U);
         if (siblingRel.has_value()) {
-            if (const auto sibling = addRelative(node + 0x2CU, *siblingRel, size)) {
+            if (const auto sibling = addRelative(node + 0x30U, *siblingRel, size)) {
                 stack.push_back(*sibling);
             }
         }

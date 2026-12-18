@@ -123,6 +123,7 @@ struct MldGobjNode {
     std::optional<std::size_t> parentNode{};
     std::vector<std::size_t> childNodes{};
     model::MeshData mesh{};
+    std::optional<std::uint16_t> lookupTag{};
 };
 
 struct MldGobjDocument {
@@ -191,6 +192,7 @@ private:
     std::shared_ptr<const std::uint8_t> token_{};
     friend class MldDocumentImporter;
     friend class MldMotionListProjector;
+    friend class MldFieldEvidenceProjector;
     friend class MldDocumentValidator;
 };
 

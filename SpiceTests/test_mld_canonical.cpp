@@ -1,7 +1,10 @@
 #include "../SpiceMLD/SpiceMLD.h"
 #include "../SpiceMLD/Export/MldFileWriter.h"
+#include "../SpiceMLD/Export/MldFileExporter.h"
 #include "../SpiceMLD/Model/MldGroundEditing.h"
 #include "../SpiceMLD/Parsing/MldParser.h"
+#include "../SpiceMLD/Parsing/GrndParser.h"
+#include "../SpiceMLD/Parsing/GobjParser.h"
 #include "../SpiceMLD/Parsing/Sa3dBlenderIrBuilder.h"
 #include "../Compression/Aklz.h"
 #include "../SpiceModeling/SpiceModeling.h"
@@ -178,11 +181,15 @@ std::vector<std::uint8_t> makeGobjMld(const bool normalDiffuse = false) {
     constexpr std::size_t attach = 0x50U;
     constexpr std::size_t payload = attach + 0x10U;
     constexpr std::size_t stream = payload + 76U;
-    constexpr std::size_t vertices = 0xBCU;
+    constexpr std::size_t vertices = stream + 12U;
     const std::size_t recordWords = normalDiffuse ? 7U : 6U;
     const std::size_t size = vertices + 8U + 3U * recordWords * 4U;
     writeTag(bytes, address, "GOBJ");
     writeU32(bytes, address + 4U, static_cast<std::uint32_t>(size));
+    std::fill_n(bytes.begin() + address + node, 0x34U, 0U);
+    writeU32(bytes, address + attach + 0x14U, 1U);
+    writeU16(bytes, address + stream - 4U, 3U);
+    writeU16(bytes, address + stream - 2U, 0U);
     writeU32(bytes, address + node, static_cast<std::uint32_t>(attach - node));
     writeF32(bytes, address + node + 0x20U, 1.0F);
     writeF32(bytes, address + node + 0x24U, 1.0F);
@@ -192,8 +199,6 @@ std::vector<std::uint8_t> makeGobjMld(const bool normalDiffuse = false) {
         writeU16(bytes, address + stream + i * 4U, static_cast<std::uint16_t>(2U + i * recordWords));
         writeU16(bytes, address + stream + i * 4U + 2U, static_cast<std::uint16_t>(i + 1U));
     }
-    writeU16(bytes, address + stream + 12U, 0xFFFFU);
-    writeU16(bytes, address + stream + 14U, 0xFFFFU);
     writeU32(bytes, address + vertices, normalDiffuse ? 0x2AU : 0x29U);
     writeU32(bytes, address + vertices + 4U, 3U << 16U);
     for (std::size_t i = 0; i < 3U; ++i) {
@@ -1073,3 +1078,391 @@ TEST(MldNativePreparation, ConvertsWrappedUnitsAndPofWhileRetainingOwnedAttachme
         EXPECT_EQ(std::get<MldOpaquePayload>(document.objects.front().payload).bytes, wrapped);
     }
 }
+
+namespace {
+
+using namespace spice::mld;
+
+TEST(MldFieldEvidence, IndependentCountsAndBoundedPrefixes) {
+    using Status = MldFieldListStatus;
+    for (const auto ground : {false, true}) {
+        auto bytes = makeBaseMld();
+        writeU32(bytes, ground ? 0x38 : 0x34, 0x338);
+        writeU32(bytes, 0x338, 3);
+        writeU32(bytes, 0x33c, 0x12345678);
+        writeU32(bytes, 0x2c, 0);
+        writeU32(bytes, 0x100, 1);
+        writeU32(bytes, 0x104, 0x98765432);
+        writeU32(bytes, 0x128, 1);
+        writeU32(bytes, 0x12c, 0);
+        auto input = MldDocumentImporter::importBytes(bytes);
+        ASSERT_TRUE(input.document);
+        EXPECT_FALSE(input.document->entries.at(0).sourceListsComplete);
+        const auto result = MldFieldEvidenceProjector::project(*input.document, input.receipt);
+        ASSERT_EQ(result.bindingStatus, MldSourceBindingStatus::Matched);
+        const auto& row = result.entries.at(0);
+        EXPECT_EQ(row.parameterList2.status, Status::Absent);
+        EXPECT_EQ(row.functionParameters.words, (std::vector<std::uint32_t>{11, 22}));
+        EXPECT_EQ(row.groundLinks.words, (std::vector<std::uint32_t>{0x98765432}));
+        EXPECT_EQ(row.motionSlots.status, Status::PresentNonempty);
+        EXPECT_EQ(row.motionSlots.sourceSlots.at(0), std::nullopt);
+        EXPECT_EQ(row.groundSlots.status, ground ? Status::TruncatedValues : Status::PresentEmpty);
+        EXPECT_EQ(row.objectSlots.status, ground ? Status::PresentEmpty : Status::TruncatedValues);
+        const MldFieldListEvidence& broken = ground ? static_cast<const MldFieldListEvidence&>(row.groundSlots)
+            : static_cast<const MldFieldListEvidence&>(row.objectSlots);
+        EXPECT_EQ(broken.pointer, 0x338U);
+        EXPECT_EQ(broken.declaredCount, 3U);
+        EXPECT_EQ(broken.decodedCount(), 1U);
+        EXPECT_EQ(broken.words.front(), 0x12345678U);
+        EXPECT_FALSE(broken.stale);
+    }
+    auto bytes = makeBaseMld();
+    writeU32(bytes, 0x28, 0x1000);
+    writeU32(bytes, 0x2c, 0x33f);
+    writeU32(bytes, 0x108, 0xffffffffU);
+    const auto input = MldDocumentImporter::importBytes(bytes);
+    ASSERT_TRUE(input.document);
+    const auto result = MldFieldEvidenceProjector::project(*input.document, input.receipt);
+    const auto& row = result.entries.at(0);
+    EXPECT_EQ(row.groundLinks.status, Status::PointerOutOfBounds);
+    EXPECT_EQ(row.parameterList2.status, Status::TruncatedCount);
+    EXPECT_EQ(row.functionParameters.status, Status::ExcessiveCount);
+    EXPECT_TRUE(row.functionParameters.words.empty());
+}
+
+TEST(MldFieldEvidence, SlotIdentityHolesAndAllLinkWordsSurvive) {
+    auto bytes = makeGrndMld();
+    std::copy_n(bytes.begin() + 0x180, 0xd8, bytes.begin() + 0x258);
+    writeU32(bytes, 0x38, 0x130);
+    writeList(bytes, 0x130, std::array<std::uint32_t, 4>{0x180, 0, 0x180, 0x258});
+    writeU32(bytes, 0x28, 0x90);
+    std::vector<std::uint32_t> links(18, 0x87764321U);
+    links[16] = 0x12345678;
+    writeList(bytes, 0x90, links);
+    const auto input = MldDocumentImporter::importBytes(bytes);
+    ASSERT_TRUE(input.document);
+    const auto result = MldFieldEvidenceProjector::project(*input.document, input.receipt);
+    const auto& row = result.entries.at(0);
+    EXPECT_EQ(row.groundLinks.words, links);
+    ASSERT_EQ(row.groundSlots.sourceSlots.size(), 4U);
+    const auto& ids = row.groundSlots.sourceSlots;
+    ASSERT_TRUE(ids[0]);
+    EXPECT_FALSE(ids[1]);
+    EXPECT_EQ(ids[0], ids[2]);
+    ASSERT_TRUE(ids[3]);
+    EXPECT_NE(ids[0], ids[3]);
+    EXPECT_EQ(result.grounds.size(), 2U);
+}
+
+std::vector<std::uint8_t> sparseGrnd() {
+    constexpr std::size_t base = 0x180;
+    auto bytes = makeBaseMld(base);
+    std::fill_n(bytes.begin() + base, 0xc8, 0);
+    writeTag(bytes, base, "GRND");
+    writeU32(bytes, base + 4, 0xc8);
+    writeU32(bytes, base + 0x10, 0x20);
+    writeU32(bytes, base + 0x14, 0x88);
+    writeU16(bytes, base + 0x20, 5);
+    writeU16(bytes, base + 0x22, 1);
+    writeU16(bytes, base + 0x24, 10);
+    writeU16(bytes, base + 0x26, 10);
+    writeU16(bytes, base + 0x28, 2);
+    writeU16(bytes, base + 0x2a, 4);
+    writeF32(bytes, base + 0x48, 12.0F);
+    writeU32(bytes, base + 0x54, 0x1c);
+    writeU32(bytes, base + 0x58, 8);
+    writeU32(bytes, base + 0x5c, 1);
+    writeU16(bytes, base + 0x60, 3);
+    for (std::size_t i = 0; i < 3; ++i) {
+        writeU16(bytes, base + 0x64 + 4*i, static_cast<std::uint16_t>(2 + i*3));
+        writeF32(bytes, base + 0x78 + 12*i, static_cast<float>(i));
+    }
+    writeU16(bytes, base + 0x6e, 0x8123);
+    writeU32(bytes, base + 0x70, 0x000a0022);
+    writeU32(bytes, base + 0x74, 3U << 16);
+    writeU32(bytes, base + 0x9c, 1);
+    writeU32(bytes, base + 0xa0, 0x1c);
+    writeU32(bytes, base + 0xa4, 2);
+    writeU32(bytes, base + 0xa8, 0x18);
+    writeU32(bytes, base + 0xb4, 1);
+    writeU32(bytes, base + 0xbc, 0x00010001);
+    writeU32(bytes, base + 0xc0, 0x00010001);
+    writeU32(bytes, base + 0xc4, 0x00018001);
+    return bytes;
+}
+
+TEST(MldFieldEvidence, GrndDistinguishesMissingEmptyPartialAndRepeatedReferences) {
+    using Cell = model::GrndCellStatus;
+    const auto input = MldDocumentImporter::importBytes(sparseGrnd());
+    ASSERT_TRUE(input.document);
+    const auto result = MldFieldEvidenceProjector::project(*input.document, input.receipt);
+    const auto& evidence = result.grounds.at(0);
+    EXPECT_EQ(evidence.coverage, model::GroundCoverage::Partial);
+    EXPECT_EQ(evidence.grid.expectedCells, 5U);
+    EXPECT_EQ(evidence.grid.declaredCells, 4U);
+    EXPECT_EQ(evidence.grid.sets.at(0), model::GrndSetStatus::Null);
+    EXPECT_EQ(evidence.grid.sets.at(1), model::GrndSetStatus::Populated);
+    EXPECT_EQ(evidence.cellStatus(0), Cell::Complete);
+    EXPECT_EQ(evidence.cellStatus(1), Cell::Partial);
+    EXPECT_EQ(evidence.cellStatus(2), Cell::Empty);
+    EXPECT_EQ(evidence.cellStatus(3), Cell::InvalidPointer);
+    EXPECT_EQ(evidence.cellStatus(4), Cell::Missing);
+    EXPECT_EQ(evidence.cells[0].references.at(0).meshTriangleIndex, 0U);
+    const auto& cell = evidence.cells[1];
+    EXPECT_EQ(cell.declaredReferences, 2U);
+    ASSERT_EQ(cell.references.size(), 2U);
+    EXPECT_EQ(cell.references[0].meshTriangleIndex, 0U);
+    EXPECT_EQ(cell.references[1].streamIndex, 0x8001);
+    EXPECT_FALSE(cell.references[1].meshTriangleIndex);
+    EXPECT_EQ(cell.references[1].resolution, model::GrndReferenceStatus::SignedDomain);
+    EXPECT_EQ(evidence.triangles.at(0).triangleSet, 1U);
+    const auto& mesh = std::get<MldGrndDocument>(input.document->grounds.at(0).payload).mesh;
+    EXPECT_FLOAT_EQ(mesh.vertices.at(mesh.indices.at(0)).position.x, 14.0F);
+    EXPECT_FALSE(mesh.vertices.at(0).hasNormal);
+    EXPECT_EQ(mesh.triangleMetadata.at(0).rawU16[2], 0x8123);
+}
+
+TEST(MldFieldEvidence, GrndChecksStripBoundariesAndKeepsReadablePrefixes) {
+    auto bytes = sparseGrnd();
+    constexpr auto base = 0x180;
+    const auto decode = [&] { return parsing::GrndParser{}.decode(std::span(bytes).subspan(base)); };
+    writeU32(bytes, base + 0xa4, 4);
+    writeU32(bytes, base + 0xc4, 0x00010000);
+    auto data = decode().data;
+    EXPECT_TRUE(data.triangleSets.at(0).streamEntries.empty());
+    const auto& cell = data.cells.at(1);
+    EXPECT_EQ(cell.status, model::GrndCellStatus::Truncated);
+    EXPECT_EQ(cell.references.size(), 2U);
+    EXPECT_EQ(cell.references.at(1).resolution, model::GrndReferenceStatus::OutsideStrip);
+    writeU32(bytes, base + 0x14, 0);
+    data = decode().data;
+    EXPECT_FALSE(data.gridCoverage.tablePresent);
+    EXPECT_TRUE(data.cells.empty());
+    EXPECT_EQ(data.coverage, model::GroundCoverage::Partial);
+    writeU32(bytes, base + 0x14, 0x88);
+    writeU32(bytes, base + 4, 0xa4);
+    data = decode().data;
+    EXPECT_FALSE(data.gridCoverage.tableComplete);
+    EXPECT_EQ(data.cells.size(), 1U);
+    // Move the pool to the very end. No room for a fabricated normal.
+    bytes = sparseGrnd();
+    std::copy_backward(bytes.begin() + base + 0x60, bytes.begin() + base + 0x9c, bytes.begin() + base + 0x130);
+    writeU32(bytes, base + 4, 0x130);
+    writeU32(bytes, base + 0x54, 0x104 - 0x54);
+    writeU32(bytes, base + 0x58, 0xf4 - 0x58);
+    EXPECT_EQ(decode().referencedTriangleCount, 1U);
+}
+
+TEST(MldFieldEvidence, GrndUsesUnsignedVertexIndicesAndSignedSetIndices) {
+    auto bytes = sparseGrnd();
+    constexpr auto base = 0x180;
+    constexpr auto index = 0x8000U; // 2 + 10922 * 3
+    constexpr auto pool = 0x104U;
+    constexpr auto size = pool + (index + 3U) * 4U;
+    bytes.resize(base + size);
+    std::copy_backward(bytes.begin() + base + 0x60, bytes.begin() + base + 0x9c, bytes.begin() + base + 0x130);
+    writeU32(bytes, base + 4, size);
+    writeU32(bytes, base + 0x54, pool - 0x54);
+    writeU32(bytes, base + 0x58, 0xf4 - 0x58);
+    writeU16(bytes, base + 0xf8, index);
+    writeU32(bytes, base + pool, 0x80020022);
+    writeU32(bytes, base + pool + 4, 10923U << 16);
+    writeF32(bytes, base + pool + index * 4U, 8.0F);
+    writeU16(bytes, base + 0xc4, 0x8000U);
+    const auto data = parsing::GrndParser{}.decode(std::span(bytes).subspan(base)).data;
+    EXPECT_FLOAT_EQ(data.mesh.vertices.at(0).position.x, 20.0F);
+    EXPECT_EQ(data.cells.at(1).references.at(1).resolution, model::GrndReferenceStatus::SignedDomain);
+}
+
+TEST(MldFieldEvidence, FileEndianWinsWhenBothSpatialLengthsFit) {
+    auto bytes = makeGobjMld();
+    bytes.resize(0x180 + 0x10000);
+    writeU32(bytes, 0x184, 0x10000);
+    const auto parsed = MldParser{}.parseBytes(bytes);
+    EXPECT_EQ(parsed.groundResources.at(0x180).blockSize, 0x10000U);
+    EXPECT_EQ(parsed.groundResources.at(0x180).gobj->coverage, model::GroundCoverage::Complete);
+}
+
+TEST(MldFieldEvidence, GobjKeepsGoodSiblingsAndReportsUnsupportedGroups) {
+    auto bytes = makeGobjMld();
+    constexpr auto base = 0x180;
+    constexpr auto sibling = 0x110;
+    writeU32(bytes, base + 4, sibling + 0x34);
+    std::fill_n(bytes.begin() + base + sibling, 0x34, 0);
+    writeU32(bytes, base + 0x40, sibling - 0x40);
+    writeU16(bytes, base + sibling + 6, 0x4567);
+    writeU32(bytes, base + sibling, 0x7777);
+    writeU32(bytes, base + sibling + 0x2c, 0x7777);
+    writeU32(bytes, base + sibling + 0x30, 0x7777);
+    const auto input = MldDocumentImporter::importBytes(bytes);
+    ASSERT_TRUE(input.document);
+    const auto result = MldFieldEvidenceProjector::project(*input.document, input.receipt);
+    const auto& ground = result.grounds.at(0);
+    EXPECT_EQ(ground.coverage, model::GroundCoverage::Partial);
+    ASSERT_EQ(ground.nodes.size(), 2U);
+    EXPECT_EQ(ground.nodes[0].coverage.attachment, model::GobjAttachmentStatus::Complete);
+    EXPECT_EQ(ground.nodes[0].triangles.size(), 1U);
+    EXPECT_EQ(ground.nodes[1].nodeOffset, sibling);
+    EXPECT_EQ(ground.nodes[1].coverage.tag, 0x4567);
+    EXPECT_TRUE(ground.nodes[1].coverage.badChild);
+    EXPECT_TRUE(ground.nodes[1].coverage.badSibling);
+    EXPECT_EQ(ground.nodes[1].coverage.attachment, model::GobjAttachmentStatus::Invalid);
+
+    const auto decode = [&] { return parsing::GobjParser{}.decode(std::span(bytes).subspan(base)); };
+    writeU32(bytes, base + 0x40, 0);
+    writeU32(bytes, base + 0x64, 2);
+    auto tree = decode().data;
+    EXPECT_EQ(tree.nodes.at(0).coverage.attachment, model::GobjAttachmentStatus::Partial);
+    EXPECT_EQ(tree.nodes.at(0).coverage.decodedGroups, 1U);
+    writeU16(bytes, base + 0xa8, 0x4000);
+    EXPECT_EQ(decode().data.nodes.at(0).coverage.attachment, model::GobjAttachmentStatus::Unsupported);
+    writeU32(bytes, base + 0x10, 0);
+    EXPECT_EQ(decode().data.coverage, model::GroundCoverage::Empty);
+    writeU32(bytes, base + 4, 0x20);
+    EXPECT_EQ(decode().data.coverage, model::GroundCoverage::Unreadable);
+}
+
+TEST(MldFieldEvidence, GobjNeverTreatsAnAlignedGroupHeaderAsAVertex) {
+    auto bytes = makeGobjMld();
+    constexpr auto base = 0x180;
+    std::copy_backward(bytes.begin() + base + 0xb8, bytes.begin() + base + 0x108, bytes.begin() + base + 0x12c);
+    writeU32(bytes, base + 4, 0xdc + 80);
+    writeU32(bytes, base + 0x60, 0xdc - 0x60);
+    writeU32(bytes, base + 0x64, 2);
+    writeU16(bytes, base + 0xb8, 8);
+    writeU16(bytes, base + 0xba, 0);
+    for (int i = 0; i < 8; ++i) {
+        writeU16(bytes, base + 0xbc + i*4, static_cast<std::uint16_t>(2 + 6*(i%3)));
+        writeU16(bytes, base + 0xbe + i*4, i == 2 ? 0x8012 : 0);
+    }
+    const auto tree = parsing::GobjParser{}.decode(std::span(bytes).subspan(base)).data;
+    EXPECT_EQ(tree.coverage, model::GroundCoverage::Complete);
+    const auto& node = tree.nodes.at(0);
+    EXPECT_EQ(node.streamTriangleSources.size(), 7U);
+    EXPECT_EQ(node.streamTriangleSources.at(1).flagSourceOffsets[2], 0xc6U);
+    EXPECT_TRUE(node.attach->streamEntries.at(3).separator);
+    EXPECT_EQ(node.attach->streamEntries.at(node.streamTriangleSources.at(1).streamIndex).floatIndex, 2U);
+    EXPECT_EQ(node.streamMesh.triangleMetadata.at(1).rawU16[2], 0x8012);
+    EXPECT_FLOAT_EQ(node.streamMesh.vertices.at(3).position.z, 1.0F);
+}
+
+TEST(MldFieldEvidence, ReceiptBindingRowAttributionAndIndependentStaleness) {
+    auto bytes = makeGrndMld();
+    writeU32(bytes, 0, 2);
+    writeU32(bytes, 0x24, 0xfffffffeU);
+    std::copy_n(bytes.begin() + 0x20, 0x68, bytes.begin() + 0x88);
+    auto input = MldDocumentImporter::importBytes(bytes);
+    ASSERT_TRUE(input.document);
+    auto& doc = *input.document;
+    auto project = [&] { return MldFieldEvidenceProjector::project(doc, input.receipt); };
+    const auto other = MldDocumentImporter::importBytes(bytes);
+    EXPECT_EQ(MldFieldEvidenceProjector::project(doc, other.receipt).bindingStatus, MldSourceBindingStatus::ReceiptMismatch);
+    auto altered = input.receipt;
+    ++altered.sourceSize;
+    EXPECT_EQ(MldFieldEvidenceProjector::project(doc, altered).bindingStatus, MldSourceBindingStatus::ReceiptMismatch);
+    const auto id = doc.entries.at(0).id;
+    std::swap(doc.entries[0], doc.entries.at(1));
+    doc.entries.push_back({doc.allocateEntryId()});
+    doc.entries[0].groundLinks.push_back(999);
+    std::get<MldGrndDocument>(doc.grounds.at(0).payload).mesh.vertices.at(0).position.y += 5.0F;
+    const auto result = project();
+    ASSERT_EQ(result.entries.size(), 3U);
+    EXPECT_TRUE(result.entries[0].groundLinks.stale);
+    EXPECT_FALSE(result.entries[0].groundSlots.stale);
+    EXPECT_TRUE(result.entries[0].contentChanged);
+    const auto& row = result.entries[1];
+    EXPECT_EQ(row.id, id);
+    EXPECT_EQ(row.currentOrdinal, 1U);
+    EXPECT_EQ(row.sourceOrdinal, 0U);
+    EXPECT_EQ(row.sourceEntryId, 7U);
+    EXPECT_EQ(row.sourceTableId, -2);
+    EXPECT_TRUE(row.moved);
+    EXPECT_FALSE(row.contentChanged);
+    EXPECT_TRUE(result.grounds.at(0).stale);
+    EXPECT_FALSE(result.entries[2].sourceOrdinal);
+    EXPECT_EQ(result.entries[2].motionSlots.status, MldFieldListStatus::Unqualified);
+    doc.entries[2].id = id;
+    EXPECT_EQ(project().bindingStatus, MldSourceBindingStatus::InvalidIdentity);
+    doc.entries.pop_back();
+    doc.grounds[0].id = {};
+    EXPECT_EQ(project().bindingStatus, MldSourceBindingStatus::InvalidIdentity);
+    MldDocument authored;
+    authored.entries.push_back({MldEntryId{1}});
+    const auto unbound = MldFieldEvidenceProjector::project(authored);
+    EXPECT_EQ(unbound.bindingStatus, MldSourceBindingStatus::ReceiptRequired);
+    EXPECT_FALSE(unbound.entries.at(0).sourceOrdinal);
+}
+
+TEST(MldFieldEvidence, RebuildsSiblingsTagsAndCountedGroupsInBothByteOrders) {
+    auto bytes = makeGobjMld();
+    constexpr std::size_t base = 0x180;
+    constexpr std::size_t second = 0x108;
+    bytes.resize(0x440);
+    std::copy_n(bytes.begin() + base + 0x10, 0xf8, bytes.begin() + base + second);
+    writeU32(bytes, base + 4, second + 0xf8);
+    writeU32(bytes, base + 0x40, second - 0x40);
+    writeU16(bytes, base + second + 6, 0x12ab);
+    writeU16(bytes, base + second + 0xa6, 0x8012);
+    writeU32(bytes, 0x10, 0x420);
+    writeU32(bytes, 0x420, 0);
+    auto file = MldParser{}.parseBytes(bytes);
+    const auto verify = [](const auto& output) {
+        const auto parsed = MldParser{}.parseBytes(output);
+        ASSERT_FALSE(parsed.groundResources.empty());
+        const auto& tree = *parsed.groundResources.begin()->second.gobj;
+        ASSERT_EQ(tree.coverage, model::GroundCoverage::Complete);
+        ASSERT_EQ(tree.rootNodeIndices.size(), 2U);
+        const auto& node = tree.nodes.at(1);
+        EXPECT_EQ(node.coverage.tag, 0x12ab);
+        EXPECT_EQ(node.coverage.declaredGroups, 1);
+        EXPECT_EQ(node.streamMesh.triangleMetadata.at(0).rawU16[2], 0x8012);
+    };
+    verify(exporting::MldFileExporter{}.exportFile(file, {model::TargetPlatform::Dreamcast}));
+    file.groundResources.at(base).gobj->nodes.at(1).transform.position.y = 4.0F;
+    for (auto platform : {model::TargetPlatform::GameCube, model::TargetPlatform::Dreamcast}) {
+        auto output = MldFileWriter{}.write(file, {.platform = platform});
+        ASSERT_TRUE(output.ok());
+        verify(output.bytes);
+    }
+}
+
+TEST(MldFieldEvidence, GrndWriterSplitsBeforeSignedStreamOffsetsWrap) {
+    model::GrndData data;
+    data.gridX = data.gridZ = data.cellSizeX = data.cellSizeZ = 1;
+    data.cells.resize(1);
+    data.mesh.vertices.resize(3);
+    for (std::size_t i = 0; i < 8193; ++i) {
+        data.mesh.indices.insert(data.mesh.indices.end(), {0, 1, 2});
+        data.cells[0].references.push_back({.meshTriangleIndex = i});
+    }
+    ASSERT_TRUE(model::synchronizeGrndSourceView(data));
+    ASSERT_EQ(data.triangleSets.size(), 2U);
+    EXPECT_EQ(data.cells[0].references.at(8191).streamIndex, 32765U);
+    EXPECT_EQ(data.cells[0].references.at(8192).streamIndex, 1U);
+    EXPECT_EQ(data.cells[0].references.at(8192).triangleSet, 1U);
+}
+
+TEST(MldFieldEvidence, GrndWriterRetainsMixedPoolsThroughEndianConversion) {
+    auto file = MldParser{}.parseBytes(makeGrndMld());
+    auto& data = *file.groundResources.at(0x180).grnd;
+    for (auto& vertex : data.mesh.vertices) vertex.hasNormal = false;
+    for (std::uint32_t i = 3; i < 6; ++i) {
+        data.mesh.indices.push_back(i);
+        data.mesh.vertices.emplace_back().rawUserAttributesU32 = 0xabcd0000U + i;
+    }
+    data.mesh.triangleMetadata.push_back({{1, 2, 0x8012}});
+    data.cells[0].references.push_back({.meshTriangleIndex = 1});
+    auto output = MldFileWriter{}.write(file, {.platform = model::TargetPlatform::Dreamcast});
+    ASSERT_TRUE(output.ok());
+    auto parsed = MldParser{}.parseBytes(output.bytes);
+    const auto& rebuilt = *parsed.groundResources.begin()->second.grnd;
+    EXPECT_EQ(rebuilt.coverage, model::GroundCoverage::Complete);
+    ASSERT_EQ(rebuilt.triangleSets.size(), 2U);
+    EXPECT_EQ(rebuilt.triangleSets[0].chunkType, 0x22);
+    EXPECT_EQ(rebuilt.triangleSets[1].chunkType, 0x2b);
+    EXPECT_EQ(rebuilt.triangleSources.at(1).streamIndex, 1U);
+    EXPECT_EQ(rebuilt.mesh.triangleMetadata.at(1).rawU16[2], 0x8012);
+    EXPECT_EQ(rebuilt.mesh.vertices.at(rebuilt.mesh.indices.at(3)).rawUserAttributesU32, 0xabcd0003);
+}
+
+} // namespace

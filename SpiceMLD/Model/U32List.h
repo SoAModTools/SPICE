@@ -21,6 +21,8 @@ struct U32List {
     std::vector<std::uint32_t> values{};
     U32ListStatus status = U32ListStatus::Unqualified;
     std::optional<std::uint32_t> declaredCount{};
+    // Never feed an incomplete list into resource discovery.
+    std::vector<std::uint32_t> validatedPrefix{};
 };
 
 using U32ListWarningSink = std::function<void(const std::string&)>;
@@ -48,8 +50,16 @@ using U32ListWarningSink = std::function<void(const std::string&)>;
 
     const std::size_t count = static_cast<std::size_t>(*countOpt);
     out.declaredCount = *countOpt;
+    // The list must fit in the 32-bit MLD address space even before checking file bounds.
+    if (offset > 0xfffffffcULL || count > (0x100000000ULL - 4ULL - offset) / 4ULL) {
+        out.status = U32ListStatus::ExcessiveCount;
+        warningSink(label + " count exceeds the MLD address space");
+        return out;
+    }
     if (count > (bytes.size() - offset - 4U) / 4U) {
         out.status = U32ListStatus::TruncatedValues;
+        for (auto at = offset + 4U; at + 4U <= bytes.size(); at += 4U)
+            out.validatedPrefix.push_back(reader.read_u32(at));
         warningSink(label + " list overruns file bounds (ptr=" + std::to_string(pointer) +
             ", count=" + std::to_string(count) + ")");
         return out;

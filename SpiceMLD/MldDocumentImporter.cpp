@@ -81,7 +81,8 @@ void preserveFragment(detail::MldImportState& state,
     state.preservedFragments.push_back(std::move(fragment));
 }
 
-[[nodiscard]] detail::MldImportState makeImportState(model::MldFile source) {
+[[nodiscard]] detail::MldImportState makeImportState(model::MldFile source,
+    const MldDocument& document, const MldImportReceipt& receipt) {
     detail::MldImportState state{};
 
     // Preserve only byte ranges whose exact layout is not reconstructed from the
@@ -131,6 +132,35 @@ void preserveFragment(detail::MldImportState& state,
         resource.structure = {};
         resource.variants.clear();
         resource.diagnostics.clear();
+    }
+    // Bind using the import layout before discarding meshes. Opaque ground
+    // slots also have an identity even when no spatial decoder admitted them.
+    for (const auto& ground : document.grounds) {
+        auto& saved = state.grounds[ground.id];
+        saved.hash = detail::groundBindingHash(ground);
+        saved.evidence.id = ground.id;
+        saved.evidence.sourceKind = ground.kind;
+        saved.evidence.coverage = model::GroundCoverage::Unreadable;
+    }
+    for (const auto& item : receipt.layout) {
+        const auto* id = std::get_if<MldGroundId>(&item.item);
+        if (!id) continue;
+        auto& evidence = state.grounds.at(*id).evidence;
+        evidence.sourceOffset = item.decodedOffset;
+        const auto found = source.groundResources.find(static_cast<std::uint32_t>(item.encodedReference));
+        if (found == source.groundResources.end()) continue;
+        auto& resource = found->second;
+        if (auto& grnd = resource.grnd) {
+            evidence.coverage = grnd->coverage;
+            evidence.grid = std::move(grnd->gridCoverage);
+            evidence.cells = std::move(grnd->cells);
+            evidence.triangles = std::move(grnd->triangleSources);
+        } else if (auto& gobj = resource.gobj) {
+            evidence.coverage = gobj->coverage;
+            for (auto& node : gobj->nodes)
+                evidence.nodes.push_back({node.sourceNodeOffset, node.sourceAttachOffset,
+                    node.parentNodeIndex, node.coverage, std::move(node.streamTriangleSources)});
+        }
     }
     for (auto& [address, resource] : source.groundResources) {
         resource.rawBytes.clear();
@@ -429,7 +459,8 @@ MldDocumentImportResult MldDocumentImporter::importBytes(
         result.document.reset();
         return result;
     }
-    auto state = std::make_shared<detail::MldImportState>(makeImportState(std::move(parsed)));
+    auto state = std::make_shared<detail::MldImportState>(makeImportState(
+        std::move(parsed), *result.document, result.receipt));
     state->token = std::make_shared<const std::uint8_t>(0U);
     result.document->sourceIdentity.token_ = state->token;
     state->sourceHash = result.receipt.sourceSha256;
@@ -440,6 +471,7 @@ MldDocumentImportResult MldDocumentImporter::importBytes(
     state->endian = result.receipt.endian;
     for (const auto& entry : result.document->entries) {
         state->entryOrder.push_back(entry.id);
+        state->slotsByRow.push_back({entry.presentEmptyLists, entry.groundSlots, entry.objectSlots, entry.motionSlots});
         state->entryHashes.push_back(detail::entryBindingHash(entry));
     }
     result.receipt.state_ = std::move(state);

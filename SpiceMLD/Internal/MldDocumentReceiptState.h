@@ -1,7 +1,9 @@
 #pragma once
 
 #include "../Model/MldFile.h"
-#include "../MldDocumentImporter.h"
+#include "../MldFieldEvidenceProjection.h"
+
+#include <map>
 
 namespace spice::mld::detail {
 
@@ -9,6 +11,20 @@ struct MldPreservedFragment {
     std::size_t decodedOffset{ 0U };
     std::vector<std::uint8_t> bytes{};
 };
+
+struct ImportedSlots {
+    MldEntryListPresence presence{};
+    std::vector<std::optional<MldGroundId>> grounds{};
+    std::vector<std::optional<MldObjectId>> objects{};
+    std::vector<std::optional<MldMotionId>> motions{};
+};
+
+struct ImportedGround {
+    MldGroundEvidence evidence{};
+    std::array<std::uint8_t, 32U> hash{};
+};
+
+[[nodiscard]] std::array<std::uint8_t, 32U> groundBindingHash(const MldGroundResource& ground);
 
 struct MldImportState {
     // Structural encoding evidence only. Complete source and decoded byte images,
@@ -23,6 +39,8 @@ struct MldImportState {
     MldWrapper wrapper{};
     spice::root::Endian endian{};
     std::vector<MldEntryId> entryOrder{};
+    std::vector<ImportedSlots> slotsByRow{};
+    std::map<MldGroundId, ImportedGround> grounds{};
     std::vector<std::array<std::uint8_t, 32U>> entryHashes{};
 };
 

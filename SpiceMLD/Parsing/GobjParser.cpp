@@ -1,7 +1,7 @@
+#include "GroundVertex.h"
 #include "GobjParser.h"
 
 #include "../../SpiceRoot/Binary/EndianReader.h"
-#include "../common/ByteUtils.h"
 
 #include <cmath>
 #include <cstddef>
@@ -10,7 +10,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <unordered_map>
 #include <unordered_set>
 
 namespace spice::mld::parsing {
@@ -31,14 +30,6 @@ struct GobjAttachLayout {
     std::uint32_t polyOffset = 0;
 };
 
-struct GobjVertexLayout {
-    std::uint8_t chunkType = 0;
-    std::uint8_t recordWords = 0;
-    bool hasNormal = false;
-    bool hasDiffuseColor = false;
-    bool hasUserAttributes = false;
-};
-
 [[nodiscard]] std::string hexOffset(const std::uint32_t value) {
     constexpr char digits[] = "0123456789abcdef";
     std::string result = "0x00000000";
@@ -48,14 +39,6 @@ struct GobjVertexLayout {
         v >>= 4U;
     }
     return result;
-}
-
-[[nodiscard]] std::optional<std::int32_t> readI32BE(std::span<const std::uint8_t> bytes, const std::size_t offset) {
-    const auto value = common::readU32AtBE(bytes, offset);
-    if (!value.has_value()) {
-        return std::nullopt;
-    }
-    return static_cast<std::int32_t>(*value);
 }
 
 [[nodiscard]] std::optional<std::size_t> absoluteSourceOffset(
@@ -85,16 +68,12 @@ struct GobjVertexLayout {
     return static_cast<std::uint32_t>(target);
 }
 
-[[nodiscard]] std::optional<std::uint16_t> readU16BE(std::span<const std::uint8_t> bytes, const std::size_t offset) {
-    return spice::root::EndianReader(bytes, spice::root::Endian::Big).try_read_u16(offset);
-}
-
 [[nodiscard]] std::optional<GobjAttachLayout> readGobjAttachLayout(
     std::span<const std::uint8_t> bytes,
     spice::root::Endian endian,
     const std::uint32_t attachOffset,
     std::vector<std::string>& diagnostics) {
-    if (static_cast<std::size_t>(attachOffset) + kAttachPayloadOffset + 4U > bytes.size()) {
+    if (static_cast<std::size_t>(attachOffset) + kAttachPayloadOffset + kAttachPolyOffsetFromPayload > bytes.size()) {
         diagnostics.push_back("GOBJ attach is truncated at " + hexOffset(attachOffset) + ".");
         return std::nullopt;
     }
@@ -177,122 +156,18 @@ struct GobjVertexLayout {
     return result;
 }
 
-[[nodiscard]] std::optional<GobjVertexLayout> getGobjVertexLayout(const std::uint8_t chunkType) {
-    switch (chunkType) {
-    case 0x22U:
-        return GobjVertexLayout{
-            .chunkType = chunkType,
-            .recordWords = 3U,
-            .hasNormal = false,
-            .hasDiffuseColor = false,
-            .hasUserAttributes = false,
-        };
-    case 0x29U:
-        return GobjVertexLayout{
-            .chunkType = chunkType,
-            .recordWords = 6U,
-            .hasNormal = true,
-            .hasDiffuseColor = false,
-            .hasUserAttributes = false,
-        };
-    case 0x2AU:
-        return GobjVertexLayout{
-            .chunkType = chunkType,
-            .recordWords = 7U,
-            .hasNormal = true,
-            .hasDiffuseColor = true,
-            .hasUserAttributes = false,
-        };
-    case 0x2BU:
-        return GobjVertexLayout{
-            .chunkType = chunkType,
-            .recordWords = 7U,
-            .hasNormal = true,
-            .hasDiffuseColor = false,
-            .hasUserAttributes = true,
-        };
-    default:
-        return std::nullopt;
-    }
-}
-
-[[nodiscard]] bool isAlignedGobjFloatIndex(
-    const std::uint16_t floatIndex,
-    const std::uint16_t vertexCount,
-    const std::uint8_t recordWords) {
-    if (recordWords == 0U || floatIndex < 2U || ((floatIndex - 2U) % recordWords) != 0U) {
-        return false;
-    }
-    return ((floatIndex - 2U) / recordWords) < vertexCount;
-}
-
-[[nodiscard]] std::optional<model::MeshVertex> readGobjStreamVertex(
-    std::span<const std::uint8_t> bytes,
-    spice::root::Endian endian,
-    const std::uint32_t vertexOffset,
-    const std::uint16_t floatIndex,
-    const std::uint16_t vertexCount,
-    const GobjVertexLayout& layout) {
-    if (!isAlignedGobjFloatIndex(floatIndex, vertexCount, layout.recordWords)) {
-        return std::nullopt;
-    }
-
-    const std::size_t positionOffset = static_cast<std::size_t>(vertexOffset) + static_cast<std::size_t>(floatIndex) * 4U;
-    const auto bucket = static_cast<std::size_t>((floatIndex - 2U) / layout.recordWords);
-    if (positionOffset + 12U > bytes.size()) {
-        return std::nullopt;
-    }
-
-    model::MeshVertex vertex{};
-    const spice::root::EndianReader reader(bytes, endian);
-    vertex.position = model::Vec3{
-        reader.try_read_f32(positionOffset + 0U).value_or(0.0F),
-        reader.try_read_f32(positionOffset + 4U).value_or(0.0F),
-        reader.try_read_f32(positionOffset + 8U).value_or(0.0F),
-    };
-    vertex.hasNormal = layout.hasNormal;
-    if (layout.hasNormal) {
-        const std::size_t normalOffset = static_cast<std::size_t>(vertexOffset) +
-            ((bucket * layout.recordWords) + 5U) * 4U;
-        if (normalOffset + 12U > bytes.size()) {
-            return std::nullopt;
-        }
-        vertex.normal = model::Vec3{
-            reader.try_read_f32(normalOffset + 0U).value_or(0.0F),
-            reader.try_read_f32(normalOffset + 4U).value_or(1.0F),
-            reader.try_read_f32(normalOffset + 8U).value_or(0.0F),
-        };
-    }
-    if (layout.hasDiffuseColor || layout.hasUserAttributes) {
-        const std::size_t attributeOffset = static_cast<std::size_t>(vertexOffset) +
-            ((bucket * layout.recordWords) + 8U) * 4U;
-        const auto rawValue = reader.try_read_u32(attributeOffset);
-        if (!rawValue.has_value()) {
-            return std::nullopt;
-        }
-        if (layout.hasDiffuseColor) {
-            vertex.diffuseColor = model::ColorRgba8{
-                .r = static_cast<std::uint8_t>((*rawValue >> 16U) & 0xFFU),
-                .g = static_cast<std::uint8_t>((*rawValue >> 8U) & 0xFFU),
-                .b = static_cast<std::uint8_t>(*rawValue & 0xFFU),
-                .a = static_cast<std::uint8_t>((*rawValue >> 24U) & 0xFFU),
-            };
-        } else {
-            vertex.rawUserAttributesU32 = *rawValue;
-        }
-    }
-    return vertex;
-}
-
 [[nodiscard]] model::MeshData readGobjTriangleStreamMesh(
     std::span<const std::uint8_t> bytes,
     spice::root::Endian endian,
     const std::uint32_t sourceOffset,
     const GobjAttachLayout& layout,
     model::GobjAttach* sourceAttach,
+    model::GobjNodeCoverage& coverage,
     std::vector<model::GobjTriangleSource>* triangleSources,
     std::vector<std::string>& diagnostics) {
     model::MeshData mesh{};
+    using Status = model::GobjAttachmentStatus;
+    coverage.attachment = Status::Invalid;
     if (static_cast<std::size_t>(layout.vertexOffset) + 8U > bytes.size()) {
         return mesh;
     }
@@ -304,9 +179,11 @@ struct GobjVertexLayout {
         return mesh;
     }
 
+    coverage.declaredGroups = reader.try_read_i32(layout.attachOffset + 0x14U);
     const auto vertexChunkType = static_cast<std::uint8_t>(*header1 & 0xFFU);
-    const auto vertexLayout = getGobjVertexLayout(vertexChunkType);
+    const auto vertexLayout = getGroundVertexLayout(vertexChunkType);
     if (!vertexLayout.has_value()) {
+        coverage.attachment = Status::Unsupported;
         diagnostics.push_back("GOBJ stream parser skipped unsupported vertex chunk at " + hexOffset(layout.vertexOffset) + ".");
         return mesh;
     }
@@ -371,68 +248,107 @@ struct GobjVertexLayout {
         run.clear();
     };
 
-    for (std::size_t offset = layout.polyOffset; offset + 4U <= layout.vertexOffset; offset += 4U) {
-        const auto floatIndex = reader.try_read_u16(offset);
-        const auto flags = reader.try_read_u16(offset + 2U);
-        if (!floatIndex.has_value() || !flags.has_value()) {
-            break;
-        }
-        if (*floatIndex == 0xFFFFU || *flags == 0xFFFFU) {
+    // The first group header ends at polyOffset. Header words can also be
+    // aligned vertex indices, so never infer native boundaries from alignment.
+    const auto groups = coverage.declaredGroups.value_or(-1);
+    const bool legacy = groups == 0 && reader.try_read_u32(layout.polyOffset - 4U) == 0U;
+    const auto readPairs = [&](std::size_t begin, std::size_t end) {
+        bool valid = true;
+        for (std::size_t offset = begin; offset + 4U <= end; offset += 4U) {
+            const auto floatIndex = reader.try_read_u16(offset);
+            const auto flags = reader.try_read_u16(offset + 2U);
+            if (!floatIndex.has_value() || !flags.has_value()) {
+                valid = false;
+                break;
+            }
+            if (legacy && (*floatIndex == 0xFFFFU || *flags == 0xFFFFU)) {
+                if (sourceAttach != nullptr) {
+                    sourceAttach->streamEntries.push_back(model::GobjStreamEntry{
+                        .floatIndex = *floatIndex,
+                        .flags = *flags,
+                        .separator = true,
+                    });
+                }
+                ++separatorCount;
+                appendRunTriangles();
+                continue;
+            }
+
+            const auto vertex = readGroundStreamVertex(
+                bytes,
+                endian,
+                layout.vertexOffset,
+                *floatIndex,
+                vertexCount,
+                *vertexLayout);
+            if (!vertex.has_value()) {
+                if (sourceAttach != nullptr) {
+                    sourceAttach->streamEntries.push_back(model::GobjStreamEntry{
+                        .floatIndex = *floatIndex,
+                        .flags = *flags,
+                    });
+                }
+                valid = false;
+                ++controlCount;
+                appendRunTriangles();
+                continue;
+            }
+
+            const auto flagSourceOffset = absoluteSourceOffset(sourceOffset, offset + 2U);
+            if (!flagSourceOffset.has_value()) {
+                diagnostics.push_back("GOBJ triangle metadata source offset overflowed at " + hexOffset(layout.attachOffset) + ".");
+                appendRunTriangles();
+                valid = false;
+                break;
+            }
+
             if (sourceAttach != nullptr) {
                 sourceAttach->streamEntries.push_back(model::GobjStreamEntry{
                     .floatIndex = *floatIndex,
                     .flags = *flags,
-                    .separator = true,
                 });
+                sourceAttach->vertexChunk.verticesByFloatIndex.emplace(*floatIndex, *vertex);
             }
-            ++separatorCount;
-            appendRunTriangles();
-            continue;
-        }
 
-        const auto vertex = readGobjStreamVertex(
-            bytes,
-            endian,
-            layout.vertexOffset,
-            *floatIndex,
-            vertexCount,
-            *vertexLayout);
-        if (!vertex.has_value()) {
-            if (sourceAttach != nullptr) {
-                sourceAttach->streamEntries.push_back(model::GobjStreamEntry{
-                    .floatIndex = *floatIndex,
-                    .flags = *flags,
-                });
-            }
-            ++controlCount;
-            appendRunTriangles();
-            continue;
-        }
-
-        const auto flagSourceOffset = absoluteSourceOffset(sourceOffset, offset + 2U);
-        if (!flagSourceOffset.has_value()) {
-            diagnostics.push_back("GOBJ triangle metadata source offset overflowed at " + hexOffset(layout.attachOffset) + ".");
-            appendRunTriangles();
-            break;
-        }
-
-        if (sourceAttach != nullptr) {
-            sourceAttach->streamEntries.push_back(model::GobjStreamEntry{
+            run.push_back(Entry{
                 .floatIndex = *floatIndex,
                 .flags = *flags,
+                .streamIndex = (offset - layout.polyOffset) / 4U,
+                .flagSourceOffset = *flagSourceOffset,
+                .vertex = *vertex,
             });
-            sourceAttach->vertexChunk.verticesByFloatIndex.emplace(*floatIndex, *vertex);
         }
+        appendRunTriangles();
+        return valid;
+    };
 
-        run.push_back(Entry{
-            .floatIndex = *floatIndex,
-            .flags = *flags,
-            .streamIndex = (offset - layout.polyOffset) / 4U,
-            .flagSourceOffset = *flagSourceOffset,
-            .vertex = *vertex,
-        });
+    if (legacy) {
+        // Older SPICE output has a separator-delimited stream and no groups.
+        // Preserve its mesh for editing without certifying native coverage.
+        readPairs(layout.polyOffset, layout.vertexOffset);
+        coverage.attachment = Status::Unsupported;
+    } else {
+        auto cursor = static_cast<std::size_t>(layout.polyOffset) - 4U;
+        for (std::int32_t group = 0; group < groups; ++group) {
+            if (cursor + 4U > layout.vertexOffset) break;
+            const auto count = reader.read_u16(cursor);
+            // The first header is in prefixBytes. Subsequent ones occupy
+            // stream words and keep triangle stream indices addressable.
+            if (group && sourceAttach)
+                sourceAttach->streamEntries.push_back({count, reader.read_u16(cursor + 2U), true});
+            cursor += 4U;
+            if (count > (layout.vertexOffset - cursor) / 4U) break;
+            const auto end = cursor + count * 4U;
+            if (readPairs(cursor, end) && count >= 3U) ++coverage.decodedGroups;
+            cursor = end;
+        }
+        const auto poolEnd = static_cast<std::size_t>(layout.vertexOffset) + 8U + vertexCount * vertexLayout->recordWords * 4U;
+        coverage.attachment = groups > 0 && cursor == layout.vertexOffset && poolEnd <= bytes.size() &&
+            coverage.decodedGroups == static_cast<std::size_t>(groups)
+            ? Status::Complete : (mesh.indices.empty() ? Status::Unsupported : Status::Partial);
     }
-    appendRunTriangles();
+    if (coverage.attachment != Status::Complete)
+        diagnostics.push_back("GOBJ group coverage is incomplete at " + hexOffset(layout.attachOffset) + ".");
 
     if (!mesh.indices.empty()) {
         diagnostics.push_back("GOBJ stream parser produced " + std::to_string(mesh.indices.size() / 3U) +
@@ -449,85 +365,86 @@ struct WalkContext {
     std::span<const std::uint8_t> bytes{};
     spice::root::Endian endian = spice::root::Endian::Big;
     GobjDecodeResult* result = nullptr;
-    std::unordered_map<std::uint32_t, std::size_t> nodeIndexByOffset{};
-    std::unordered_set<std::uint32_t> activeStack{};
+    std::unordered_set<std::uint32_t> visited{};
 };
 
-[[nodiscard]] std::optional<std::size_t> walkNode(
-    WalkContext& context,
-    const std::uint32_t nodeOffset,
-    const std::optional<std::size_t> parentIndex) {
-    if (static_cast<std::size_t>(nodeOffset) + kNodeSize > context.bytes.size()) {
-        context.result->diagnostics.push_back("GOBJ node is out of bounds at " + hexOffset(nodeOffset) + ".");
-        return std::nullopt;
-    }
+// Use a work stack so a deep sibling chain cannot exhaust the C++ call stack.
+void walkNodes(WalkContext& context) {
+    struct Pending {
+        std::uint32_t offset;
+        std::optional<std::size_t> parent;
+        std::optional<std::size_t> from;
+        bool sibling{};
+    };
+    std::vector<Pending> pending{{kRootNodeOffset, {}, {}}};
+    while (!pending.empty()) {
+        const auto [nodeOffset, parentIndex, from, sibling] = pending.back();
+        pending.pop_back();
+        if (nodeOffset < kRootNodeOffset || static_cast<std::size_t>(nodeOffset) + kNodeSize > context.bytes.size()
+            || !context.visited.insert(nodeOffset).second) {
+            if (from) {
+                auto& coverage = context.result->nodes[*from].coverage;
+                (sibling ? coverage.badSibling : coverage.badChild) = true;
+            }
+            context.result->diagnostics.push_back("Invalid or repeated GOBJ node at " + hexOffset(nodeOffset) + ".");
+            continue;
+        }
+        GobjNode node{};
+        node.sourceNodeOffset = nodeOffset;
+        node.sourceBytes.assign(
+            context.bytes.begin() + static_cast<std::ptrdiff_t>(nodeOffset),
+            context.bytes.begin() + static_cast<std::ptrdiff_t>(nodeOffset + kNodeSize));
+        node.parentNodeIndex = parentIndex;
+        node.transform = readNodeTransform(context.bytes, context.endian, nodeOffset);
 
-    if (const auto existing = context.nodeIndexByOffset.find(nodeOffset); existing != context.nodeIndexByOffset.end()) {
-        return existing->second;
-    }
-    if (!context.activeStack.insert(nodeOffset).second) {
-        context.result->diagnostics.push_back("GOBJ node cycle detected at " + hexOffset(nodeOffset) + ".");
-        return std::nullopt;
-    }
-
-    GobjNode node{};
-    node.sourceNodeOffset = nodeOffset;
-    node.sourceBytes.assign(
-        context.bytes.begin() + static_cast<std::ptrdiff_t>(nodeOffset),
-        context.bytes.begin() + static_cast<std::ptrdiff_t>(nodeOffset + kNodeSize));
-    node.parentNodeIndex = parentIndex;
-    node.transform = readNodeTransform(context.bytes, context.endian, nodeOffset);
-
-    const spice::root::EndianReader reader(context.bytes, context.endian);
-    const auto attachRel = reader.try_read_i32(nodeOffset);
-    if (attachRel.has_value()) {
-        if (const auto attachOffset = addRelativeTarget(nodeOffset, *attachRel, context.bytes.size())) {
-            if (const auto layout = readGobjAttachLayout(context.bytes, context.endian, *attachOffset, context.result->diagnostics)) {
-                node.sourceAttachOffset = layout->attachOffset;
-                node.attach.emplace();
-                node.streamMesh = readGobjTriangleStreamMesh(
-                    context.bytes,
-                    context.endian,
-                    context.result->sourceOffset,
-                    *layout,
-                    &*node.attach,
-                    &node.streamTriangleSources,
-                    context.result->diagnostics);
+        const spice::root::EndianReader reader(context.bytes, context.endian);
+        const auto attachRel = reader.try_read_i32(nodeOffset);
+        node.coverage.tag = reader.read_u16(nodeOffset + 6U);
+        node.lookupTag = node.coverage.tag;
+        if (attachRel.value_or(0) != 0) {
+            node.coverage.attachment = model::GobjAttachmentStatus::Invalid;
+            if (const auto attachOffset = addRelativeTarget(nodeOffset, *attachRel, context.bytes.size())) {
+                if (const auto layout = readGobjAttachLayout(context.bytes, context.endian, *attachOffset, context.result->diagnostics)) {
+                    node.sourceAttachOffset = layout->attachOffset;
+                    node.attach.emplace();
+                    node.streamMesh = readGobjTriangleStreamMesh(
+                        context.bytes,
+                        context.endian,
+                        context.result->sourceOffset,
+                        *layout,
+                        &*node.attach,
+                        node.coverage,
+                        &node.streamTriangleSources,
+                        context.result->diagnostics);
+                }
             }
         }
-    }
 
-    const std::size_t nodeIndex = context.result->nodes.size();
-    context.nodeIndexByOffset.emplace(nodeOffset, nodeIndex);
-    context.result->nodes.push_back(std::move(node));
-    if (!parentIndex.has_value()) {
-        context.result->rootNodeIndices.push_back(nodeIndex);
-    }
+        const std::size_t nodeIndex = context.result->nodes.size();
+        context.result->nodes.push_back(std::move(node));
+        if (parentIndex) {
+            context.result->nodes[*parentIndex].childNodeIndices.push_back(nodeIndex);
+        } else {
+            context.result->rootNodeIndices.push_back(nodeIndex);
+        }
 
-    const auto childRel = reader.try_read_i32(nodeOffset + 0x2CU);
-    if (childRel.has_value()) {
-        if (const auto childOffset = addRelativeTarget(nodeOffset + 0x2CU, *childRel, context.bytes.size())) {
-            if (const auto childIndex = walkNode(context, *childOffset, nodeIndex)) {
-                context.result->nodes[nodeIndex].childNodeIndices.push_back(*childIndex);
-            }
+        // Each displacement is relative to its own field. Push the sibling
+        // first so traversal and source identities remain root, child, sibling.
+        for (const auto field : {0x30U, 0x2cU}) {
+            const auto relative = reader.read_i32(nodeOffset + field);
+            if (!relative) continue;
+            const auto target = addRelativeTarget(nodeOffset + field, relative, context.bytes.size());
+            pending.push_back({target.value_or(0U), field == 0x30U ? parentIndex : std::optional{nodeIndex},
+                nodeIndex, field == 0x30U});
         }
     }
-
-    const auto siblingRel = reader.try_read_i32(nodeOffset + 0x30U);
-    if (siblingRel.has_value()) {
-        if (const auto siblingOffset = addRelativeTarget(nodeOffset + 0x2CU, *siblingRel, context.bytes.size())) {
-            (void)walkNode(context, *siblingOffset, parentIndex);
-        }
-    }
-
-    context.activeStack.erase(nodeOffset);
-    return nodeIndex;
 }
 
 } // namespace
 
 GobjDecodeResult GobjParser::decode(std::span<const std::uint8_t> blockBytes, const std::uint32_t sourceOffset, const spice::root::Endian endian) const {
     GobjDecodeResult result{};
+    result.data.coverage = model::GroundCoverage::Unreadable;
     result.sourceOffset = sourceOffset;
 
     if (blockBytes.size() < kRootNodeOffset + kNodeSize) {
@@ -555,9 +472,14 @@ GobjDecodeResult GobjParser::decode(std::span<const std::uint8_t> blockBytes, co
         .result = &result,
     };
 
-    (void)walkNode(context, kRootNodeOffset, std::nullopt);
+    walkNodes(context);
+    bool complete = !result.nodes.empty();
     std::size_t streamMeshCount = 0;
     for (const auto& node : result.nodes) {
+        const auto& coverage = node.coverage;
+        if (coverage.badChild || coverage.badSibling ||
+            (coverage.attachment != model::GobjAttachmentStatus::Absent &&
+             coverage.attachment != model::GobjAttachmentStatus::Complete)) complete = false;
         if (!node.streamMesh.indices.empty()) {
             ++streamMeshCount;
         }
@@ -566,7 +488,9 @@ GobjDecodeResult GobjParser::decode(std::span<const std::uint8_t> blockBytes, co
     result.data.nodes = result.nodes;
     result.data.rootNodeIndices = result.rootNodeIndices;
 
-    result.decoded = streamMeshCount > 0;
+    result.data.coverage = !complete ? model::GroundCoverage::Partial :
+        streamMeshCount ? model::GroundCoverage::Complete : model::GroundCoverage::Empty;
+    result.decoded = complete || streamMeshCount > 0;
     result.diagnostics.push_back("GOBJ decoded at " + hexOffset(sourceOffset) +
         ": nodes=" + std::to_string(result.nodes.size()) +
         ", streamMeshes=" + std::to_string(streamMeshCount) + ".");

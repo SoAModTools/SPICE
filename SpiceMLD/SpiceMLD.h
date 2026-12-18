@@ -12,6 +12,7 @@
 #include "MldDocumentImporter.h"
 #include "MldMotionFrameProjector.h"
 #include "MldMotionListProjection.h"
+#include "MldFieldEvidenceProjection.h"
 #include "MldDocumentValidator.h"
 #include "MldDocumentWriter.h"
 #include "Export/BlenderIrJsonExporter.h"

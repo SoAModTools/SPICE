@@ -38,6 +38,8 @@
     <ClInclude Include="MldDocumentImporter.h" />
     <ClInclude Include="MldMotionFrameProjector.h" />
     <ClInclude Include="MldMotionListProjection.h" />
+    <ClInclude Include="MldFieldEvidenceProjection.h" />
+    <ClInclude Include="Parsing\GroundVertex.h" />
     <ClInclude Include="MldDocumentValidator.h" />
     <ClInclude Include="MldDocumentWriter.h" />
     <ClInclude Include="MldTexturePreparation.h" />
@@ -139,6 +141,7 @@
     <ClCompile Include="Internal\MldNativeAssetLayout.cpp" />
     <ClCompile Include="MldMotionFrameProjector.cpp" />
     <ClCompile Include="MldMotionListProjection.cpp" />
+    <ClCompile Include="MldFieldEvidenceProjection.cpp" />
     <ClCompile Include="MldDocumentValidator.cpp" />
     <ClCompile Include="MldDocumentWriter.cpp" />
     <ClCompile Include="MldTexturePreparation.cpp" />

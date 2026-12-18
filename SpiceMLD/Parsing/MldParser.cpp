@@ -928,7 +928,7 @@ void appendGobjNodeProbe(
             offsetInBlock(target, block.offset, block.size) ? "true" : "false");
     }
     if (siblingPtrLe.has_value() && *siblingPtrLe > 0U) {
-        const auto target = nodeOffset + 0x2CU + static_cast<std::size_t>(*siblingPtrLe);
+        const auto target = nodeOffset + 0x30U + static_cast<std::size_t>(*siblingPtrLe);
         appendProbeValue(block.headerProbe, prefix + ".sibling_target_le", hex32(static_cast<std::uint32_t>(target)));
         appendProbeValue(block.headerProbe, prefix + ".sibling_target_le_in_block",
             offsetInBlock(target, block.offset, block.size) ? "true" : "false");
@@ -1051,16 +1051,12 @@ void appendSpatialHeaderProbe(
         std::string sizeSource{};
 
         if (tag == "GRND" || tag == "GOBJ") {
-            const auto leSize = common::readU32AtLE(payload, begin + 4U);
-            if (leSize.has_value() && isPlausibleBlockSize(payload, begin, *leSize)) {
-                size = static_cast<std::size_t>(*leSize);
-                sizeSource = "header_le";
-            } else {
-                const auto beSize = common::readU32AtBE(payload, begin + 4U);
-                if (beSize.has_value() && isPlausibleBlockSize(payload, begin, *beSize)) {
-                    size = static_cast<std::size_t>(*beSize);
-                    sizeSource = "header_be";
-                }
+            // Both byte orders may give in-range lengths. Use the same
+            // file order as the decoder and the raw data block inventory.
+            const auto declared = EndianReader(payload, endian).try_read_u32(begin + 4U);
+            if (declared && isPlausibleBlockSize(payload, begin, *declared)) {
+                size = *declared;
+                sizeSource = endian == spice::root::Endian::Big ? "header_be" : "header_le";
             }
         }
 
@@ -1714,13 +1710,14 @@ model::MldFile MldParser::parseBytes(
             resource.kind = model::MldGroundResource::Kind::Grnd;
             auto parsed = grndParser.decode(block.bytes, block.offset, block.endian);
             resource.grnd = std::move(parsed.data);
-            resource.status = parsed.decoded
+            const auto coverage = resource.grnd->coverage;
+            resource.status = coverage == model::GroundCoverage::Complete || coverage == model::GroundCoverage::Empty
                 ? model::MldResourceStatus::Complete
                 : model::MldResourceStatus::Partial;
             resource.originalSemanticHash = model::semanticHash(*resource.grnd);
             for (const auto& message : parsed.diagnostics) {
                 resource.diagnostics.push_back(model::MldDiagnostic{
-                    .severity = parsed.decoded ? model::MldDiagnostic::Severity::Info : model::MldDiagnostic::Severity::Warning,
+                    .severity = resource.status == model::MldResourceStatus::Complete ? model::MldDiagnostic::Severity::Info : model::MldDiagnostic::Severity::Warning,
                     .message = message,
                     .sourceOffset = block.offset,
                 });
@@ -1729,13 +1726,14 @@ model::MldFile MldParser::parseBytes(
             resource.kind = model::MldGroundResource::Kind::Gobj;
             auto parsed = gobjParser.decode(block.bytes, block.offset, block.endian);
             resource.gobj = std::move(parsed.data);
-            resource.status = parsed.decoded
+            const auto coverage = resource.gobj->coverage;
+            resource.status = coverage == model::GroundCoverage::Complete || coverage == model::GroundCoverage::Empty
                 ? model::MldResourceStatus::Complete
                 : model::MldResourceStatus::Partial;
             resource.originalSemanticHash = model::semanticHash(*resource.gobj);
             for (const auto& message : parsed.diagnostics) {
                 resource.diagnostics.push_back(model::MldDiagnostic{
-                    .severity = parsed.decoded ? model::MldDiagnostic::Severity::Info : model::MldDiagnostic::Severity::Warning,
+                    .severity = resource.status == model::MldResourceStatus::Complete ? model::MldDiagnostic::Severity::Info : model::MldDiagnostic::Severity::Warning,
                     .message = message,
                     .sourceOffset = block.offset,
                 });

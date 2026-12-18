@@ -12,6 +12,32 @@
 
 namespace spice::mld::model {
 
+// Import observations, independent of editable mesh contents.
+enum class GroundCoverage { Unqualified, Empty, Complete, Partial, Unreadable };
+enum class GrndSetStatus { Missing, Null, Populated, Unsupported };
+enum class GrndCellStatus { Missing, Empty, Complete, InvalidPointer, Truncated, UnsupportedCount, Partial };
+enum class GrndReferenceStatus { Unqualified, Resolved, SignedDomain, MissingSet, MissingStream, InvalidVertex, OutsideStrip };
+
+struct GrndGridCoverage {
+    std::uint32_t expectedCells{};
+    std::uint16_t declaredCells{}, declaredSets{};
+    bool setTableComplete{};
+    bool validDimensions{};
+    bool tablePresent{};
+    bool tableComplete{};
+    std::vector<GrndSetStatus> sets{};
+};
+
+enum class GobjAttachmentStatus { Absent, Invalid, Unsupported, Partial, Complete };
+
+struct GobjNodeCoverage {
+    GobjAttachmentStatus attachment{ GobjAttachmentStatus::Absent };
+    bool badChild{}, badSibling{};
+    std::optional<std::int32_t> declaredGroups{};
+    std::size_t decodedGroups{};
+    std::uint16_t tag{};
+};
+
 struct GrndStreamEntry {
     std::uint16_t floatIndex = 0;
     std::uint16_t flags = 0;
@@ -21,15 +47,18 @@ struct GrndTriangleSet {
     std::uint32_t sourceHeaderOffset = 0;
     std::vector<std::uint8_t> headerPrefixBytes{};
     Vec3 localToResourceTranslation{};
+    // Historical name. The native field counts strips, not windows.
     std::uint32_t declaredTriangleCount = 0;
     std::vector<GrndStreamEntry> streamEntries{};
     std::map<std::uint16_t, MeshVertex> verticesByFloatIndex{};
+    std::uint8_t chunkType{}, recordWords{};
 };
 
 struct GrndTriangleReference {
     std::uint16_t triangleSet = 0;
     std::uint16_t streamIndex = 0;
     std::optional<std::size_t> meshTriangleIndex{};
+    GrndReferenceStatus resolution{ GrndReferenceStatus::Unqualified };
 };
 
 struct GrndTriangleSource {
@@ -41,6 +70,8 @@ struct GrndTriangleSource {
 struct GrndCell {
     std::uint32_t sourceOffset = 0;
     std::vector<GrndTriangleReference> references{};
+    std::optional<std::uint32_t> declaredReferences{};
+    GrndCellStatus status{ GrndCellStatus::Missing };
 };
 
 struct GrndData {
@@ -56,6 +87,8 @@ struct GrndData {
     std::vector<GrndCell> cells{};
     MeshData mesh{};
     std::vector<GrndTriangleSource> triangleSources{};
+    GroundCoverage coverage{ GroundCoverage::Unqualified };
+    GrndGridCoverage gridCoverage{};
 };
 
 struct GobjStreamEntry {
@@ -94,12 +127,15 @@ struct GobjNode {
     std::optional<GobjAttach> attach{};
     MeshData streamMesh{};
     std::vector<GobjTriangleSource> streamTriangleSources{};
+    GobjNodeCoverage coverage{};
+    std::optional<std::uint16_t> lookupTag{};
 };
 
 struct GobjData {
     std::vector<std::uint8_t> outerHeaderBytes{};
     std::vector<GobjNode> nodes{};
     std::vector<std::size_t> rootNodeIndices{};
+    GroundCoverage coverage{ GroundCoverage::Unqualified };
 };
 
 namespace detail {
@@ -170,6 +206,7 @@ inline void hashMesh(std::uint64_t& hash, const MeshData& mesh) {
     std::uint64_t hash = 1469598103934665603ULL;
     detail::hashGroundWord(hash, data.nodes.size());
     for (const auto& node : data.nodes) {
+        detail::hashGroundWord(hash, node.lookupTag.value_or(0U));
         detail::hashVec3(hash, node.transform.position);
         detail::hashVec3(hash, node.transform.rotationRaw);
         detail::hashVec3(hash, node.transform.scale);
