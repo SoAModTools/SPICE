@@ -5,7 +5,7 @@ project(SPICE LANGUAGES CXX)
 # checkouts is unsafe even when individual library names match.
 set(spice_libraries
     Compression Root Modeling Gvm Pvm MLD SCT Trade Std SstSml
-    Bin Ect Mlk Mll WMap ContentGraph Mix
+    Bin Ect Encounter Mlk Mll WMap ContentGraph Mix
 )
 set(spice_api_version 1)
 set(spice_existing "")

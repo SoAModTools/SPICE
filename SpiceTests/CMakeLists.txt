@@ -5,6 +5,7 @@ add_executable(SpiceTests
     test_bin_parser.cpp
     test_content_graph.cpp
     test_ect_parser.cpp
+    test_encounter.cpp
     test_endian_migration.cpp
     test_gvr_image_ir.cpp
     test_mld_gvr_format_inventory.cpp
@@ -66,6 +67,7 @@ target_link_libraries(SpiceTests
         SPICE::Bin
         SPICE::WMap
         SPICE::Ect
+        SPICE::Encounter
         SPICE::Modeling
         SPICE::ContentGraph
         SPICE::Gvm

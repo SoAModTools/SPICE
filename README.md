@@ -54,12 +54,27 @@ Use includes such as `#include <SpiceStd/StdDocumentImporter.h>`. Targets propag
 
 | Library group | Public CMake targets |
 | --- | --- |
-| Battle resources | `SPICE::SCT`, `SPICE::Trade`, `SPICE::SstSml`, `SPICE::Std`, `SPICE::MLD` |
+| Battle resources | `SPICE::Encounter`, `SPICE::SCT`, `SPICE::Trade`, `SPICE::SstSml`, `SPICE::Std`, `SPICE::MLD` |
 | Binary, model and texture support | `SPICE::Compression`, `SPICE::Root`, `SPICE::Modeling`, `SPICE::Gvm`, `SPICE::Pvm` |
 | Other resource formats | `SPICE::Bin`, `SPICE::Ect`, `SPICE::Mlk`, `SPICE::Mll`, `SPICE::WMap` |
 | Shared application libraries | `SPICE::ContentGraph`, `SPICE::Mix` |
 
-Each alias maps to a static build target named `Spice` plus the suffix, including `SpiceCompression`. When multiple dependencies bring their own SPICE checkouts, give each `add_subdirectory` call a distinct binary directory. The first checkout supplies all targets. Later calls reuse them if all 17 aliases are visible and each target declares `SPICE_API_VERSION` equal to `1`. A missing target or incompatible version stops configuration. The version identifies the public API contract. Bump it when making incompatible changes and pin a single compatible provider for the build.
+Each alias maps to a static build target named `Spice` plus the suffix, including `SpiceCompression`. When multiple dependencies bring their own SPICE checkouts, give each `add_subdirectory` call a distinct binary directory. The first checkout supplies all targets. Later calls reuse them if all 18 aliases are visible and each target declares `SPICE_API_VERSION` equal to `1`. A missing target or incompatible version stops configuration. The version identifies the public API contract. Bump it when making incompatible changes and pin a single compatible provider for the build.
+
+### Ground encounters
+
+Link `SPICE::Encounter` and include [SpiceEncounter/Encounter.h](SpiceEncounter/Encounter.h). Supply decoded bytes from a caller-qualified US GameCube revision 0 source. Decompress AKLZ members first. The functions do not detect editions or infer a member identity from its layout.
+
+```cpp
+auto result = spice::encounter::parse_us_gc_rev0_enp(bytes);
+if (!result) return report(result.error, result.offset);
+for (const auto& row : result.value->encounters)
+    inspect(row.index, row.initiative, row.header, row.enemies);
+```
+
+`parse_us_gc_rev0_enp` retains eight enemy slots. `parse_us_gc_rev0_evp` supplies `events` with four player and seven enemy positions, metadata and the following byte used by the native copy. Both preserve physical row indices, vacancies (ID 255), repeated IDs and source offsets. Check `cd_fill` for event records containing only fill bytes. An incomplete directory, missing formation boundary, partial row or short referenced definition yields a diagnostic without publishing a partial table. The smallest occupied definition offset delimits the rows. Trailing input bytes are allowed for resident memory views.
+
+Each occupied directory entry produces a definition with its original descriptor index, including aliases. For a standalone EBINIT or ECINIT record use `parse_us_gc_rev0_enemy(bytes, id)` with the ID resolved by the caller. Decision ordinal `i` is zero-based and has member offset `definition.offset + decision_start + i * decision_stride`. All 64 decision triples and four potential drop triples are retained. Runtime selection, eligibility, reward rolls and item grants are outside this reader.
 
 ### Visual Studio compatibility
 
@@ -117,6 +132,7 @@ Support varies by format. Some formats have semantic editors and writers, while 
 | `.bin`           | `SpiceBin`    | Provides endian-aware read-only probing for known indexed HRS/UI families; `.bin` is not treated as one universal format.          |
 | `WMAPAREA.BIN`   | `SpiceWMap`   | **Import: yes. Edit: yes. Write: yes.** Supports the headerless `3 x 24 x 28` world-map grid as raw or AKLZ data.                    |
 | `.ect`           | `SpiceEct`    | **Import: yes. Edit: yes. Write: yes.** Dreamcast and GameCube encounter tables share one platform-neutral model.                  |
+| `.enp`, `.evp`, EBINIT / ECINIT | `SpiceEncounter` | Read-only US GameCube revision 0 formations, enemy records, decision rows and potential rewards. |
 | `.gvm` / `.gvr`  | `SpiceGvm`    | Parses GVM archives and decodes, creates, or edits GVR textures with PNG interchange.                                              |
 | `.mld`           | `SpiceMLD`    | **Import: yes. Edit: MLD-owned content. Write: supported targets.** Embedded `SpiceModeling` documents remain read-only; Blender IR is a one-way projection. |
 | `.mlk`           | `SpiceMlk`    | Provides endian-aware read-only battle-resource inspection, corpus reports, and embedded-MLD Blender IR exports.                   |

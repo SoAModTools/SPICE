@@ -117,6 +117,7 @@
     <ClCompile Include="test_bin_parser.cpp" />
     <ClCompile Include="test_content_graph.cpp" />
     <ClCompile Include="test_ect_parser.cpp" />
+    <ClCompile Include="test_encounter.cpp" />
     <ClCompile Include="test_endian_migration.cpp" />
     <ClCompile Include="test_gvr_image_ir.cpp" />
     <ClCompile Include="test_mld_gvr_format_inventory.cpp" />
@@ -193,6 +194,9 @@
     </ProjectReference>
     <ProjectReference Include="..\SpiceEct\SpiceEct.vcxproj">
       <Project>{81EF38D9-DF34-427B-A78A-73E38A14DAD8}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\SpiceEncounter\SpiceEncounter.vcxproj">
+      <Project>{452C7E3B-7AB8-484F-9F42-5DDD60671224}</Project>
     </ProjectReference>
     <ProjectReference Include="..\SpiceModeling\SpiceModeling.vcxproj">
       <Project>{DF6013F5-9B25-4250-A0F7-EAF86E7BE9D7}</Project>
